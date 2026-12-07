@@ -8,12 +8,10 @@
 	compatible = "n828", "ralink,rt3052-soc";
 	model = "N828 CPE";
 
-	aliases {
-		led-boot = &led_system;
-		led-failsafe = &led_system;
-		led-running = &led_system;
-		led-upgrade = &led_system;
-	};
+	/* 本轮删除了 led-boot / led-failsafe / led-running / led-upgrade 四个别名。
+	   原先这四项全部指向 signal_1，开机心跳会一直占用第一颗信号灯，
+	   三颗灯就无法按信号强度自由控制。删掉后系统不再接管任何一颗，
+	   代价仅是开机过程没有状态灯闪烁，不影响网络、录像、网页与 SSH。 */
 
 	gpio-keys {
 		compatible = "gpio-keys-polled";
@@ -31,29 +29,33 @@
 		compatible = "gpio-leds";
 
 		/* 警告：原 DTS 中 System LED 使用的 GPIO 13 属于 uartf 组 (UART RX)。
-		   为避免与串口控制台冲突，此处暂时注释掉。
-		   待确认硬件上 System LED 的实际 GPIO 后再启用。 */
+		   为避免与串口控制台冲突，此处保持注释，不启用。 */
 		/*
-		led_system: system {
+		system {
 			label = "n828:green:system";
 			gpios = <&gpio0 13 GPIO_ACTIVE_LOW>;
 		};
 		*/
 
-		/* 为了满足 aliases 的引用，这里提供一个 dummy (虚拟) 节点，
-		   或者你可以把 aliases 里的 led-system 指向一个确定的 LED (如 signal_1) */
-		led_system: signal_1 {
+		signal_1 {
 			label = "n828:green:signal1";
-			/* 信号1使用 GPIO 17，属于 jtag 组，Pinmux 已正确配置 */
+			/* 信号 1 使用 GPIO 17，属于 jtag 组 */
 			gpios = <&gpio0 17 GPIO_ACTIVE_LOW>;
 		};
 
 		signal_2 {
 			label = "n828:green:signal2";
+			/* 信号 2 使用 GPIO 18，属于 jtag 组 */
 			gpios = <&gpio0 18 GPIO_ACTIVE_LOW>;
 		};
 
-		/* 信号灯3 (GPIO 21) 待 sysfs 实测后补充 */
+		/* 第三颗信号灯（1 格），GPIO 21 与 17/18 同属 jtag 组。
+		   刷入后请在 /sys/class/leds/ 里按名字逐颗点亮，核对物理位置；
+		   若与板上「3 格 / 2 格 / 1 格」的排列对不上，只改这里的编号即可。 */
+		signal_3 {
+			label = "n828:green:signal3";
+			gpios = <&gpio0 21 GPIO_ACTIVE_LOW>;
+		};
 	};
 };
 
@@ -99,12 +101,21 @@
 
 &state_default {
 	gpio {
-		/* 修正：移除了 "uartf"。
-		   uartf 组包含 GPIO 7~14，强制复用为 gpio 会与 UART 驱动冲突，
-		   导致 Pinmux 报错 -22 甚至串口控制台失效。
-		   保留 i2c (GPIO 1,2) 和 jtag (GPIO 17~21) 复用为 gpio。 */
-		groups = "i2c", "jtag";
-		function = "gpio";
+		/* 【本轮修复 · 灯全灭的真因】
+		   19.07.2 用的是老驱动 ralink,rt2880-pinmux，它只认带前缀的
+		   ralink,group / ralink,function。上一版写成新版 binding 的
+		   groups = ...; function = ...; 被驱动整段忽略，jtag 组没切成 GPIO，
+		   于是 leds-gpio 申请 pin 17 时返回 -22，整个 gpio-leds 节点
+		   probe 失败，三颗灯全灭、GPIO 也 export 不出来。
+
+		   只切 i2c 与 jtag 两组：
+		   - jtag 覆盖 GPIO 17~21，三颗信号灯都在这里
+		   - i2c 覆盖 GPIO 1/2，顺带保留
+		   绝对不要把 spi / uartf / rgmii / mdio 一起切成 gpio：
+		   spi 在跑 4MB flash，uartf 是串口控制台，rgmii/mdio 给网口，
+		   全切会直接变砖。 */
+		ralink,group = "i2c", "jtag";
+		ralink,function = "gpio";
 	};
 };
 
