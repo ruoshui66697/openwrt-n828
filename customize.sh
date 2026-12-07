@@ -40,6 +40,8 @@ disable_config() {
 
 # ---------- 1. LuCI 重组：保留登录/系统/网络/无线/防火墙/状态，去掉软件包页 ----------
 # 【第一批不动】网页管理要留着做前期调试，这一段保持原样
+# 【无线扫描保留】libiwinfo-lua / rpcd-mod-iwinfo / iwinfo / wpad-basic 全部不动，
+#                  LuCI 里「扫描周边 WiFi 并加入」靠它们，测试 STA 模式要用。
 echo ">>> 重组 LuCI：拆分元包，保留核心管理界面..."
 disable_pkg "luci-mod-admin-full"
 disable_pkg "luci-app-opkg"
@@ -92,14 +94,31 @@ else
     echo "  ⚠️ 未找到 firewall.config，跳过"
 fi
 
-# ---------- 4. 第一批：USB 整套删除 ----------
+# ---------- 4. 第一批：USB 整套断根 ----------
 # 板上没有 USB 口，自己的 dts 里也没有启用 otg 节点，没有任何东西引用这套驱动。
-# 这里同时覆盖 build.yml 里原本写着的 CONFIG_PACKAGE_kmod-usb-core=y。
+#
+# 【本次唯一改动】19.07.2 的 3g300m 套壳 profile 在 rt305x.mk 里硬写死：
+#     DEVICE_PACKAGES := kmod-usb-core kmod-usb-dwc2 kmod-usb-ledtrig-usbport
+# 它通过 kconfig 的 select DEFAULT_* 强制把这三个包选成 y，
+# 光在 .config 里写 "is not set" 是挡不住的（上一版就是这么被拖回来的）。
+# 而且 kmod-usb-ledtrig-usbport 自己 AddDepends/usb，会再把 usb-core 拉回来。
+# 所以必须从 profile 源头把这行清空，再配合下面的 disable_pkg 才真的断干净。
+RT305X_MK="target/linux/ramips/image/rt305x.mk"
+if [ -f "$RT305X_MK" ]; then
+    echo ">>> 断根：清空 3g300m profile 的 DEVICE_PACKAGES..."
+    sed -i '/^define Device\/3g300m/,/^endef/ s|^[[:space:]]*DEVICE_PACKAGES.*||' "$RT305X_MK"
+    echo "  >>> 断根后的 3g300m profile（应只剩 DTS / IMAGE_SIZE / UIMAGE_NAME / DEVICE_TITLE）："
+    sed -n '/^define Device\/3g300m/,/^endef/p' "$RT305X_MK"
+else
+    echo "  ⚠️ 未找到 rt305x.mk，跳过 profile 断根"
+fi
+
 echo ">>> 移除 USB 全套驱动..."
 disable_pkg "kmod-usb-core"
 disable_pkg "kmod-usb-ohci"
 disable_pkg "kmod-usb2"
 disable_pkg "kmod-usb-dwc2"
+disable_pkg "kmod-usb-ledtrig-usbport"
 disable_pkg "kmod-usb-storage"
 disable_pkg "kmod-usb-serial"
 disable_pkg "kmod-usb-serial-option"
@@ -111,6 +130,8 @@ disable_pkg "zd1211-firmware"
 # ---------- 5. 第一批：把 ZeroTier 直接编进固件 ----------
 # 4M Flash 装不了在线包，opkg 也已移除。写进 .config 后由 make defconfig
 # 自动带出依赖（libstdcpp / libpthread / ip / libminiupnpc / libnatpmp 等）。
+# 注意：19.07 官方 LuCI 应用里没有 luci-app-zerotier，编进来的只是服务本体，
+#       没有 ZeroTier 专属网页，所以不占网页那部分内存；配置走命令行。
 echo ">>> 编入 ZeroTier（含 TUN 支持）..."
 enable_pkg "zerotier"
 enable_pkg "kmod-tun"
