@@ -79,11 +79,13 @@ jobs:
           CONFIG_PACKAGE_kmod-cfg80211=y
           
           # ========== Web 服务 ==========
+          # 【第一批不动】LuCI 前期调试要用，uhttpd 照常自启
           CONFIG_PACKAGE_uhttpd=y
           CONFIG_PACKAGE_uhttpd-mod-ubus=y
           CONFIG_PACKAGE_firewall=y
           
           # ========== LuCI ==========
+          # 【第一批不动】原样保留，customize.sh 会重组元包，网页功能不减
           CONFIG_PACKAGE_luci-base=y
           CONFIG_PACKAGE_luci-mod-admin-full=y
           CONFIG_PACKAGE_luci-theme-bootstrap=y
@@ -92,11 +94,17 @@ jobs:
           CONFIG_PACKAGE_luci-compat=y
           
           # ========== USB ==========
-          CONFIG_PACKAGE_kmod-usb-core=y
+          # 第一批：板上无 USB 口，整套不编（customize.sh 里也会再关一遍）
+          # CONFIG_PACKAGE_kmod-usb-core is not set
           # CONFIG_PACKAGE_kmod-usb-serial is not set
           # CONFIG_PACKAGE_kmod-usb-serial-option is not set
           # CONFIG_PACKAGE_kmod-usb-storage is not set
           # CONFIG_PACKAGE_usb-modeswitch is not set
+          
+          # ========== 远程局域网：ZeroTier 直接编进固件（第一批） ==========
+          # 4M Flash 装不了在线包，opkg 已移除；依赖由 make defconfig 自动带出
+          CONFIG_PACKAGE_zerotier=y
+          CONFIG_PACKAGE_kmod-tun=y
           
           # ========== 移除 PPP / 3G ==========
           # CONFIG_PACKAGE_comgt is not set
@@ -113,6 +121,8 @@ jobs:
           # CONFIG_PACKAGE_kmod-pptp is not set
           
           # ========== 其他 ==========
+          # IPv6 总开关不在这里写：customize.sh 会在 make defconfig 之前写死，
+          # 两处重复同一个开关反而多一处要核对，这里保持不自相矛盾即可。
           CONFIG_STRIP_KERNEL_EXPORTS=y
           CONFIG_USE_MKLIBS=y
           # CONFIG_PACKAGE_b43-firmware is not set
