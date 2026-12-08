@@ -29,7 +29,8 @@ jobs:
           apt-get install -y \
             build-essential libncurses5-dev zlib1g-dev gawk git gettext \
             libssl-dev xsltproc rsync wget unzip python2 python3 file \
-            curl ca-certificates
+            curl ca-certificates \
+            autoconf automake libtool pkg-config
       - name: 📦 下载 OpenWrt 19.07.2 源码
         shell: bash
         run: |
@@ -38,6 +39,17 @@ jobs:
         shell: bash
         run: |
           cp dts/rt3052_n828.dts source/target/linux/ramips/dts/3G300M.dts
+
+          # ---- 注入 n2n v3.0.0 包（仓库根 n2n/Makefile）----
+          mkdir -p source/package/n2n
+          cp n2n/Makefile source/package/n2n/Makefile
+          # 该 Makefile 的 Build/Compile 若覆盖 CFLAGS/LDFLAGS，会丢掉源码
+          # Makefile.in 自带的 "-L ."，链接时找不到 libn2n.a。这里去掉两行，
+          # 让 configure 生成的 CFLAGS/LDFLAGS 原样生效；幂等，修订版同样适用。
+          sed -i '/TARGET_CFLAGS/d; /TARGET_LDFLAGS/d' source/package/n2n/Makefile
+          grep -q 'TARGET_LDFLAGS' source/package/n2n/Makefile && { echo "❌ n2n Makefile 链接参数修正未生效"; exit 1; }
+          echo "✅ n2n 包已注入"
+
           cd source
           # ---- 自建 n828 机型：继续借用已注入的 3G300M.dts，只换设备身份 ----
           cat >> target/linux/ramips/image/rt305x.mk << 'MKEOF'
@@ -101,6 +113,33 @@ jobs:
           exit 0
           UCIEOF
           chmod +x package/base-files/files/etc/uci-defaults/99-n828-rssileds
+
+          # n2n edge 配置：只写占位，社区名/密钥/supernode 一个都不写死。
+          # 仅当配置为空或仍是官方示例时覆盖；用户填过真参数则原样保留，
+          # 这样"保留配置"刷机不会把已填好的 edge.conf 冲掉。
+          cat > package/base-files/files/etc/uci-defaults/99-n828-n2n << 'N2NEOF'
+          #!/bin/sh
+          CONF=/etc/n2n/edge.conf
+          if [ ! -s "$CONF" ] || grep -q 'mynetwork' "$CONF" 2>/dev/null; then
+            cat > "$CONF" << 'EDGEEOF'
+          # n2n v3.0.0 edge —— 刷机后填写，填完再 enable 服务
+          # 两端必须完全一致：-c 社区名、-k 密钥、-l supernode:端口
+          # A 点对照：n2n 3.0-4 / v.3.0.0
+          #
+          # -d=n2n0
+          # -c=你的社区名
+          # -k=你的密钥
+          # -a=10.0.0.2
+          # -p=50001
+          # -l=公共supernode地址:端口
+          #
+          # 填好后：/etc/init.d/n2n-edge enable && /etc/init.d/n2n-edge start
+          # 需要给 A 地转发摄像头网段时，再加一行 -r（本轮先不启用）
+          EDGEEOF
+          fi
+          exit 0
+          N2NEOF
+          chmod +x package/base-files/files/etc/uci-defaults/99-n828-n2n
           
           # ========== 下载并处理 rt2x00 性能优化补丁 ==========
           echo "=== 获取 606-rt2x00_no_realign.patch ==="
@@ -176,6 +215,10 @@ jobs:
           
           # ========== 信号灯：按信号强度点亮三颗灯 ==========
           CONFIG_PACKAGE_rssileds=y
+
+          # ========== n2n v3.0.0 edge（与 A 点 3.0-4 / v.3.0.0 对齐）==========
+          CONFIG_PACKAGE_n2n-edge=y
+          CONFIG_PACKAGE_kmod-tun=y
 
           # ========== 其他 ==========
           CONFIG_STRIP_KERNEL_EXPORTS=y
