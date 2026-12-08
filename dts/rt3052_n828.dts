@@ -38,13 +38,13 @@
 		*/
 
 		signal_1 {
-			label = "n828:green:signal1";
+			label = "n828:blue:signal1";
 			/* 信号 1 使用 GPIO 17，属于 jtag 组 */
 			gpios = <&gpio0 17 GPIO_ACTIVE_LOW>;
 		};
 
 		signal_2 {
-			label = "n828:green:signal2";
+			label = "n828:blue:signal2";
 			/* 信号 2 使用 GPIO 18，属于 jtag 组 */
 			gpios = <&gpio0 18 GPIO_ACTIVE_LOW>;
 		};
@@ -53,7 +53,7 @@
 		   刷入后请在 /sys/class/leds/ 里按名字逐颗点亮，核对物理位置；
 		   若与板上「3 格 / 2 格 / 1 格」的排列对不上，只改这里的编号即可。 */
 		signal_3 {
-			label = "n828:green:signal3";
+			label = "n828:blue:signal3";
 			gpios = <&gpio0 21 GPIO_ACTIVE_LOW>;
 		};
 	};
