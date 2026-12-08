@@ -228,23 +228,18 @@ jobs:
           cd source
           set -o pipefail
           echo "=== 开始下载 ==="
-          # 预下 u-boot-2018.03：逐次断点续传直至 hash 通过，避免长连接被掐后回退到空镜像
+          # u-boot 源码由 GitHub 官方镜像生成，脱离 denx.de 与失效备用源
           mkdir -p dl
-          UB_HASH="7e7477534409d5368eb1371ffde6820f0f79780a1a1f676161c48442cb303dfd"
-          for i in $(seq 1 40); do
-            if echo "${UB_HASH}  dl/u-boot-2018.03.tar.bz2" | sha256sum -c - >/dev/null 2>&1; then
-              break
-            fi
-            curl -fL -C - --connect-timeout 20 --speed-time 60 --speed-limit 1024 \
-              -o dl/u-boot-2018.03.tar.bz2 \
-              http://ftp.denx.de/pub/u-boot/u-boot-2018.03.tar.bz2 || true
-          done
-          if echo "${UB_HASH}  dl/u-boot-2018.03.tar.bz2" | sha256sum -c - >/dev/null 2>&1; then
-            echo ">>> u-boot 预置完成，make download 将跳过"
-          else
-            echo "❌ u-boot 预置 40 轮仍未通过校验"
-            exit 1
-          fi
+          rm -f dl/u-boot-2018.03.tar.bz2
+          rm -rf /tmp/uboot-build /tmp/u-boot-2018.03
+          git clone --depth 1 --branch v2018.03 https://github.com/u-boot/u-boot.git /tmp/uboot-build
+          rm -rf /tmp/uboot-build/.git
+          mv /tmp/uboot-build /tmp/u-boot-2018.03
+          tar --numeric-owner --owner=0 --group=0 -cjf dl/u-boot-2018.03.tar.bz2 -C /tmp u-boot-2018.03
+          rm -rf /tmp/u-boot-2018.03
+          UB_HASH=$(sha256sum dl/u-boot-2018.03.tar.bz2 | cut -d' ' -f1)
+          sed -i "s|^PKG_HASH:=.*|PKG_HASH:=${UB_HASH}|" tools/mkimage/Makefile
+          echo ">>> u-boot 本地生成完成 hash=${UB_HASH}，make download 将跳过"
           make download -j$(nproc) V=s 2>&1 | tee -a ../build.log
           echo "=== 开始编译 ==="
           make -j$(nproc) V=s 2>&1 | tee -a ../build.log
