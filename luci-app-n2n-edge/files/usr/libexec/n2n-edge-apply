@@ -1,0 +1,53 @@
+#!/bin/sh
+# Rewrite only the managed lines of /etc/n2n/edge.conf.
+# Reads 4 values (community, key, supernode, tunnel IP) from /tmp/n2n-edge.form.
+# Everything else (-f, -r, -M, custom options, comments) is preserved verbatim.
+
+CONF=/etc/n2n/edge.conf
+FORM=/tmp/n2n-edge.form
+TMP=$(mktemp /tmp/n2n-edge.conf.XXXXXX) || exit 1
+trap 'rm -f "$TMP"' EXIT HUP INT TERM
+
+[ -s "$FORM" ] || { echo "no form data" >&2; exit 1; }
+
+{
+    IFS= read -r C || exit 1
+    IFS= read -r K || exit 1
+    IFS= read -r L || exit 1
+    IFS= read -r A || exit 1
+} < "$FORM"
+
+[ -f "$CONF" ] || { echo "$CONF not found" >&2; exit 1; }
+
+awk '
+    /^[[:space:]]*#/  { print; next }
+    /^[[:space:]]*$/  { print; next }
+    /^[[:space:]]*-[ckla]([[:space:]]|=|$)/ { next }
+    { print }
+' "$CONF" > "$TMP" || { echo "cannot read $CONF" >&2; exit 1; }
+
+{
+    printf -- '-c %s\n' "$C"
+    printf -- '-k %s\n' "$K"
+    printf -- '-l %s\n' "$L"
+    printf -- '-a %s\n' "$A"
+} >> "$TMP"
+
+# In-place rewrite keeps the original inode, owner and permissions
+# (edge runs as nobody, so the file must stay world-readable).
+cat "$TMP" > "$CONF" || exit 1
+rm -f "$FORM"
+
+INIT=""
+for i in /etc/init.d/n2n-edge /etc/init.d/n2n /etc/init.d/n2nedge /etc/init.d/edge; do
+    [ -x "$i" ] && { INIT=$i; break; }
+done
+[ -z "$INIT" ] && INIT=$(ls /etc/init.d/*n2n* 2>/dev/null | head -n1)
+
+if [ -n "$INIT" ] && [ -x "$INIT" ]; then
+    "$INIT" restart
+else
+    killall n2n-edge 2>/dev/null
+fi
+
+exit 0
