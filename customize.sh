@@ -38,6 +38,17 @@ disable_config() {
     echo "# ${key} is not set" >> "$CONFIG"
 }
 
+# ---------- 0. 注入 N2N 网页端包（edge.conf 后端，不改现有 n2n 包）----------
+WS0="${GITHUB_WORKSPACE:-$(pwd)}"
+if [ -d "${WS0}/luci-app-n2n-edge" ]; then
+    mkdir -p package/luci-app-n2n-edge
+    cp -r "${WS0}/luci-app-n2n-edge/." package/luci-app-n2n-edge/
+    echo ">>> N2N 网页端包已注入"
+else
+    echo "❌ 仓库根目录缺少 luci-app-n2n-edge/，编译中止" >&2
+    exit 1
+fi
+
 # ---------- 1. LuCI 重组：保留登录/系统/网络/无线/防火墙/状态，去掉软件包页 ----------
 echo ">>> 重组 LuCI：拆分元包，保留核心管理界面..."
 disable_pkg "luci-mod-admin-full"
@@ -52,6 +63,7 @@ enable_pkg "luci-mod-network"
 enable_pkg "luci-mod-status"
 enable_pkg "luci-app-firewall"
 enable_pkg "luci-compat"
+enable_pkg "luci-app-n2n-edge"
 
 # ---------- 2. 移除 opkg（4M Flash 极限精简，LuCI 软件包页已随之禁用） ----------
 echo ">>> 移除 opkg..."
