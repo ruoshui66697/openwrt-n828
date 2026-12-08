@@ -1,0 +1,56 @@
+<%+header%>
+<h2>N2N 客户端配置</h2>
+
+<% if err then %>
+<div class="alert-message error"><%=err%></div>
+<% end %>
+
+<form class="cbi-form" method="post" action="">
+  <fieldset class="cbi-section">
+    <legend>连接参数</legend>
+    <div class="cbi-section-node">
+
+      <div class="cbi-value">
+        <label class="cbi-value-title" for="community">社区名 (-c)</label>
+        <div class="cbi-value-field">
+          <input class="cbi-input-text" type="text" id="community" name="community" value="<%=c%>" />
+        </div>
+      </div>
+
+      <div class="cbi-value">
+        <label class="cbi-value-title" for="key">加密密钥 (-k)</label>
+        <div class="cbi-value-field">
+          <input class="cbi-input-text" type="text" id="key" name="key" value="<%=k%>" />
+        </div>
+      </div>
+
+      <div class="cbi-value">
+        <label class="cbi-value-title" for="supernode">Supernode (-l)</label>
+        <div class="cbi-value-field">
+          <input class="cbi-input-text" type="text" id="supernode" name="supernode" value="<%=l%>" />
+          <div class="cbi-value-description">换节点只改这一栏，填 域名:端口</div>
+        </div>
+      </div>
+
+      <div class="cbi-value">
+        <label class="cbi-value-title" for="ip">隧道 IP (-a)</label>
+        <div class="cbi-value-field">
+          <input class="cbi-input-text" type="text" id="ip" name="ip" value="<%=a%>" />
+        </div>
+      </div>
+
+    </div>
+  </fieldset>
+
+  <div class="cbi-page-actions">
+    <input class="cbi-button cbi-button-apply" type="submit" name="save" value="保存并应用" />
+  </div>
+</form>
+
+<div class="cbi-section-descr">
+  页面只管理以上四项；保存时只替换 conf 里对应的行，-f、-r、MTU 及其他原有参数、注释全部原样保留。<br />
+  保存会重启 edge，隧道会断几秒并重新打洞，正在推的流会短暂回落中继，属正常现象。<br />
+  只保留一个 Supernode：若原文件里有多行 -l，保存后会自动收敛成这一栏填的那一个。
+</div>
+
+<%+footer%>
