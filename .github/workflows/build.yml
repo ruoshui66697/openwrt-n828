@@ -1,4 +1,4 @@
-name: 构建 N828 固件 (3G300M套壳版)
+name: 构建 N828 固件
 
 on:
   workflow_dispatch:
@@ -39,6 +39,68 @@ jobs:
         run: |
           cp dts/rt3052_n828.dts source/target/linux/ramips/dts/3G300M.dts
           cd source
+          # ---- 自建 n828 机型：继续借用已注入的 3G300M.dts，只换设备身份 ----
+          cat >> target/linux/ramips/image/rt305x.mk << 'MKEOF'
+          
+          define Device/n828
+            DTS := 3G300M
+            IMAGE_SIZE := $(ralink_default_fw_size_4M)
+            UIMAGE_NAME := N828 CPE Kernel Image
+            DEVICE_TITLE := N828 CPE
+            SUPPORTED_DEVICES := n828
+          endef
+          TARGET_DEVICES += n828
+          MKEOF
+          
+          # 上游 ramips.sh 没有 N828 条目：补一条映射，让运行时 board_name = n828
+          python3 - << 'PYEOF'
+          p = "target/linux/ramips/base-files/lib/ramips.sh"
+          s = open(p).read()
+          needle = '\tcase "$machine" in\n'
+          add = '\tcase "$machine" in\n\t*"N828 CPE")\n\t\tname="n828"\n\t\t;;\n'
+          assert needle in s, "ramips.sh 结构变化：未找到 case 行"
+          open(p, "w").write(s.replace(needle, add, 1))
+          PYEOF
+          
+          # rssileds 配置用 uci-defaults 首次启动写入，避免"保留配置"刷机时被旧配置覆盖
+          mkdir -p package/base-files/files/etc/uci-defaults
+          cat > package/base-files/files/etc/uci-defaults/99-n828-rssileds << 'UCIEOF'
+          #!/bin/sh
+          uci -q batch << 'UCIBATCH'
+          set system.rssiwlan=rssid
+          set system.rssiwlan.dev=wlan0
+          set system.rssiwlan.refresh=40000
+          set system.rssiwlan.threshold=1
+          set system.sig1=led
+          set system.sig1.sysfs=n828:blue:signal1
+          set system.sig1.trigger=rssi
+          set system.sig1.iface=rssiwlan
+          set system.sig1.minq=1
+          set system.sig1.maxq=100
+          set system.sig1.offset=0
+          set system.sig1.factor=6
+          set system.sig2=led
+          set system.sig2.sysfs=n828:blue:signal2
+          set system.sig2.trigger=rssi
+          set system.sig2.iface=rssiwlan
+          set system.sig2.minq=30
+          set system.sig2.maxq=100
+          set system.sig2.offset=-29
+          set system.sig2.factor=5
+          set system.sig3=led
+          set system.sig3.sysfs=n828:blue:signal3
+          set system.sig3.trigger=rssi
+          set system.sig3.iface=rssiwlan
+          set system.sig3.minq=70
+          set system.sig3.maxq=100
+          set system.sig3.offset=-69
+          set system.sig3.factor=8
+          UCIBATCH
+          uci commit system
+          /etc/init.d/rssileds enable 2>/dev/null || :
+          exit 0
+          UCIEOF
+          chmod +x package/base-files/files/etc/uci-defaults/99-n828-rssileds
           
           # ========== 下载并处理 rt2x00 性能优化补丁 ==========
           echo "=== 获取 606-rt2x00_no_realign.patch ==="
@@ -68,7 +130,7 @@ jobs:
           cat > .config << 'EOF'
           CONFIG_TARGET_ramips=y
           CONFIG_TARGET_ramips_rt305x=y
-          CONFIG_TARGET_ramips_rt305x_DEVICE_3g300m=y
+          CONFIG_TARGET_ramips_rt305x_DEVICE_n828=y
           
           # ========== 无线支持 ==========
           CONFIG_PACKAGE_iwinfo=y
@@ -112,6 +174,9 @@ jobs:
           # CONFIG_PACKAGE_kmod-pppol2tp is not set
           # CONFIG_PACKAGE_kmod-pptp is not set
           
+          # ========== 信号灯：按信号强度点亮三颗灯 ==========
+          CONFIG_PACKAGE_rssileds=y
+
           # ========== 其他 ==========
           CONFIG_STRIP_KERNEL_EXPORTS=y
           CONFIG_USE_MKLIBS=y
@@ -155,14 +220,15 @@ jobs:
           name: ❌ 编译错误日志
           path: error_snippet.log
 
-      - name: 🏷️ 重命名并上传固件
+      - name: 🏷️ 校验并上传固件
         if: success()
         shell: bash
         run: |
           DIR=$(find source/bin/targets/ramips -maxdepth 1 -type d | grep -v "^source/bin/targets/ramips$" | head -1)
           [ -z "$DIR" ] && exit 1
           cd "$DIR"
-          for f in *3g300m*; do [ -e "$f" ] && mv "$f" "${f//3g300m/n828}"; done
+          # 自建 n828 profile 后产物名已自带 n828，无需再改名
+          ls *n828*sysupgrade.bin >/dev/null 2>&1 || { echo "❌ 未找到 n828 固件"; exit 1; }
 
       - name: 📤 上传固件
         if: success()
