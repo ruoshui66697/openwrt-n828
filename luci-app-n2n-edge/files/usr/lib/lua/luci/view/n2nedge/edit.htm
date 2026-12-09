@@ -126,11 +126,18 @@
   local eq_bad = ((eq_cnt:match("%d+") or "0") ~= "0")
 %>
 
+<style type="text/css">
+.n2n-align .cbi-value { display: flex !important; align-items: center !important; clear: both; }
+.n2n-align .cbi-value-title { float: none !important; flex: 0 0 11em !important; width: 11em !important; text-align: right !important; padding: 0 !important; margin: 0 !important; line-height: 2 !important; }
+.n2n-align .cbi-value-field { float: none !important; flex: 1 1 auto !important; padding: 0 !important; margin: 0 0 0 1em !important; line-height: 2 !important; }
+.n2n-align .cbi-value-field span { vertical-align: baseline !important; }
+</style>
+
 <h2>N2N 客户端</h2>
 
 <form method="post" action="">
   <input type="hidden" name="token" value="<%=esc(token or "")%>" />
-  <fieldset class="cbi-section">
+  <fieldset class="cbi-section n2n-align">
     <legend>隧道参数</legend>
 
     <div class="cbi-value">
@@ -170,7 +177,7 @@
   </fieldset>
 </form>
 
-<fieldset class="cbi-section">
+<fieldset class="cbi-section n2n-align">
   <legend>最后一次保存</legend>
   <div class="cbi-value">
     <label class="cbi-value-title">结果</label>
@@ -184,7 +191,7 @@
   </div>
 </fieldset>
 
-<fieldset class="cbi-section">
+<fieldset class="cbi-section n2n-align">
   <legend>当前运行状态（每次打开本页实时读取）</legend>
 
   <div class="cbi-value">
