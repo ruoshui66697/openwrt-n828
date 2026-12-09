@@ -1,41 +1,87 @@
 #!/bin/sh
-# Rewrite only the managed lines of /etc/n2n/edge.conf.
+# Rewrite only the four page-managed lines of /etc/n2n/edge.conf.
 # Reads 4 values (community, key, supernode, tunnel IP) from /tmp/n2n-edge.form.
-# Everything else (-f, -r, -M, custom options, comments) is preserved verbatim.
+# Everything else (-d, -r, -u, -g, -M, comments, custom options) is preserved
+# verbatim.  The fixed options this build needs are ENSURED (idempotent), so a
+# conf preserved across a sysupgrade is repaired on the first save.
 
 CONF=/etc/n2n/edge.conf
 FORM=/tmp/n2n-edge.form
+RESULT=/tmp/n2n-edge.result
+RC=/tmp/n2n-edge.rc
 TMP=$(mktemp /tmp/n2n-edge.conf.XXXXXX) || exit 1
 trap 'rm -f "$TMP"' EXIT HUP INT TERM
 
-[ -s "$FORM" ] || { echo "no form data" >&2; exit 1; }
+fail() {
+    printf '%s\n' "$1" > "$RESULT"
+    printf '1\n' > "$RC"
+    echo "$1" >&2
+    exit 1
+}
+
+[ -s "$FORM" ] || fail "保存失败：没有收到表单数据。"
 
 {
-    IFS= read -r C || exit 1
-    IFS= read -r K || exit 1
-    IFS= read -r L || exit 1
-    IFS= read -r A || exit 1
+    IFS= read -r C || fail "保存失败：表单数据不完整。"
+    IFS= read -r K || fail "保存失败：表单数据不完整。"
+    IFS= read -r L || fail "保存失败：表单数据不完整。"
+    IFS= read -r A || fail "保存失败：表单数据不完整。"
 } < "$FORM"
 
-[ -f "$CONF" ] || { echo "$CONF not found" >&2; exit 1; }
+# Strip CR/LF injected by the browser so a value can never become a 5th line.
+C=$(printf '%s' "$C" | tr -d '\r\n')
+K=$(printf '%s' "$K" | tr -d '\r\n')
+L=$(printf '%s' "$L" | tr -d '\r\n')
+A=$(printf '%s' "$A" | tr -d '\r\n')
 
+[ -n "$C" ] || fail "保存失败：社区名不能为空。"
+[ -n "$K" ] || fail "保存失败：加密密钥不能为空。"
+[ -n "$L" ] || fail "保存失败：Supernode 地址不能为空。"
+[ -n "$A" ] || fail "保存失败：隧道 IP 不能为空。"
+
+[ -f "$CONF" ] || fail "保存失败：$CONF 不存在。"
+
+# Static address is mandatory.  A bare -a makes the supernode auto-assign an
+# address and overwrite the tunnel IP (10.219.85.234 in our earlier test).
+case "$A" in
+    */*) A_STATIC="$A" ;;
+    *)   A_STATIC="$A/24" ;;
+esac
+
+# Drop the four managed option lines.  Commented lines are kept untouched.
 awk '
     /^[[:space:]]*#/  { print; next }
     /^[[:space:]]*$/  { print; next }
     /^[[:space:]]*-[ckla]([[:space:]]|=|$)/ { next }
     { print }
-' "$CONF" > "$TMP" || { echo "cannot read $CONF" >&2; exit 1; }
+' "$CONF" > "$TMP" || fail "保存失败：无法读取 $CONF。"
 
+# Ensure the fixed options.  Idempotent: never duplicated, never removed.
+#   -r       allow cross-subnet frames into the community (A -> B LAN needs it)
+#   -d=n2n0  both ends use the same virtual interface name
+#   -u/-g 0  do not drop privileges (no libcap in this build -> sendto EPERM)
+grep -qE '^[[:space:]]*-r([[:space:]]|=|$)' "$TMP" \
+    || printf -- '-r\n' >> "$TMP"
+grep -qE '^[[:space:]]*-d(=|[[:space:]])+n2n0([[:space:]]|=|$)' "$TMP" \
+    || printf -- '-d=n2n0\n' >> "$TMP"
+grep -qE '^[[:space:]]*-u(=|[[:space:]])+0([[:space:]]|=|$)' "$TMP" \
+    || printf -- '-u=0\n' >> "$TMP"
+grep -qE '^[[:space:]]*-g(=|[[:space:]])+0([[:space:]]|=|$)' "$TMP" \
+    || printf -- '-g=0\n' >> "$TMP"
+
+# Append the four managed lines in the config-file syntax (-x=value).
 {
-    printf -- '-c %s\n' "$C"
-    printf -- '-k %s\n' "$K"
-    printf -- '-l %s\n' "$L"
-    printf -- '-a %s\n' "$A"
+    printf -- '-c=%s\n' "$C"
+    printf -- '-k=%s\n' "$K"
+    printf -- '-l=%s\n' "$L"
+    printf -- '-a=static:%s\n' "$A_STATIC"
 } >> "$TMP"
 
-# In-place rewrite keeps the original inode, owner and permissions
-# (edge runs as nobody, so the file must stay world-readable).
-cat "$TMP" > "$CONF" || exit 1
+# In-place rewrite keeps the original inode, owner and permissions.
+# 0644 is required: edge drops privileges, so the conf must stay readable.
+cat "$TMP" > "$CONF" || fail "保存失败：无法写回 $CONF。"
+chmod 644 "$CONF"
+
 rm -f "$FORM"
 
 INIT=""
@@ -50,4 +96,7 @@ else
     killall n2n-edge 2>/dev/null
 fi
 
+printf '保存成功：四项已写入，edge 已重启。\n' > "$RESULT"
+printf '0\n' > "$RC"
+echo "n2n-edge-apply: done"
 exit 0
