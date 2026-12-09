@@ -1,9 +1,20 @@
 #!/bin/sh
-# Rewrite only the four page-managed lines of /etc/n2n/edge.conf.
+# Rewrite the managed lines of /etc/n2n/edge.conf.
 # Reads 4 values (community, key, supernode, tunnel IP) from /tmp/n2n-edge.form.
-# Everything else (-d, -r, -u, -g, -M, comments, custom options) is preserved
-# verbatim.  The fixed options this build needs are ENSURED (idempotent), so a
-# conf preserved across a sysupgrade is repaired on the first save.
+# Everything else (-M, -p, custom options, comments) is preserved verbatim.
+#
+# ===== SYNTAX (verified on the device -- do NOT "clean this up") =====
+# This n2n v3.0.0 build parses config lines as "-x value" (SPACE).
+# Writing "-x=value" makes sendto() fail with EINVAL(22) and fills the log
+# with "supernode not responding": the value is taken literally including
+# the leading '=' (e.g. supernode host becomes "=ouno.eu.org:10090"),
+# so community / supernode never match the other end.
+# The old template's COMMENTED examples "-c=xxx" were misleading; comments
+# are never parsed, which is why they did no harm.
+# The working command line is:
+#   n2n-edge -c <v> -k <v> -l <v> -a static:<ip>/24 -d n2n0 -u 0 -g 0 -r ...
+# and the config file follows the same "-x value" convention.
+# ====================================================================
 
 CONF=/etc/n2n/edge.conf
 FORM=/tmp/n2n-edge.form
@@ -41,44 +52,49 @@ A=$(printf '%s' "$A" | tr -d '\r\n')
 
 [ -f "$CONF" ] || fail "保存失败：$CONF 不存在。"
 
-# Static address is mandatory.  A bare -a makes the supernode auto-assign an
-# address and overwrite the tunnel IP (10.219.85.234 in our earlier test).
+# Static address is mandatory: a bare -a makes the supernode auto-assign
+# an address and overwrite the tunnel IP (10.219.85.234 in an earlier test).
 case "$A" in
     */*) A_STATIC="$A" ;;
     *)   A_STATIC="$A/24" ;;
 esac
 
-# Drop the four managed option lines.  Commented lines are kept untouched.
+# Drop the 4 managed lines AND the 4 fixed lines, in BOTH "-x v" and "-x=v"
+# forms.  They are all rewritten below in the correct SPACE form, so a conf
+# left over from the broken '=' build is repaired on the first save instead
+# of leaving an '=' line behind.  Comments / blanks / everything else stay.
 awk '
     /^[[:space:]]*#/  { print; next }
     /^[[:space:]]*$/  { print; next }
     /^[[:space:]]*-[ckla]([[:space:]]|=|$)/ { next }
+    /^[[:space:]]*-d([[:space:]]|=|$)/ { next }
+    /^[[:space:]]*-u([[:space:]]|=|$)/ { next }
+    /^[[:space:]]*-g([[:space:]]|=|$)/ { next }
+    /^[[:space:]]*-r([[:space:]]|=|$)/ { next }
     { print }
 ' "$CONF" > "$TMP" || fail "保存失败：无法读取 $CONF。"
 
-# Ensure the fixed options.  Idempotent: never duplicated, never removed.
-#   -r       allow cross-subnet frames into the community (A -> B LAN needs it)
-#   -d=n2n0  both ends use the same virtual interface name
-#   -u/-g 0  do not drop privileges (no libcap in this build -> sendto EPERM)
-grep -qE '^[[:space:]]*-r([[:space:]]|=|$)' "$TMP" \
-    || printf -- '-r\n' >> "$TMP"
-grep -qE '^[[:space:]]*-d(=|[[:space:]])+n2n0([[:space:]]|=|$)' "$TMP" \
-    || printf -- '-d=n2n0\n' >> "$TMP"
-grep -qE '^[[:space:]]*-u(=|[[:space:]])+0([[:space:]]|=|$)' "$TMP" \
-    || printf -- '-u=0\n' >> "$TMP"
-grep -qE '^[[:space:]]*-g(=|[[:space:]])+0([[:space:]]|=|$)' "$TMP" \
-    || printf -- '-g=0\n' >> "$TMP"
-
-# Append the four managed lines in the config-file syntax (-x=value).
+# Fixed options, always written in SPACE form:
+#   -r        allow cross-subnet frames into the community (A -> B LAN needs it)
+#   -d n2n0   both ends use the same virtual interface name
+#   -u 0 / -g 0  do not drop privileges (no libcap in this build -> sendto EPERM)
 {
-    printf -- '-c=%s\n' "$C"
-    printf -- '-k=%s\n' "$K"
-    printf -- '-l=%s\n' "$L"
-    printf -- '-a=static:%s\n' "$A_STATIC"
+    printf -- '-r\n'
+    printf -- '-d n2n0\n'
+    printf -- '-u 0\n'
+    printf -- '-g 0\n'
 } >> "$TMP"
 
-# In-place rewrite keeps the original inode, owner and permissions.
-# 0644 is required: edge drops privileges, so the conf must stay readable.
+# The four page-managed lines -- SPACE form, never '='.
+{
+    printf -- '-c %s\n' "$C"
+    printf -- '-k %s\n' "$K"
+    printf -- '-l %s\n' "$L"
+    printf -- '-a static:%s\n' "$A_STATIC"
+} >> "$TMP"
+
+# In-place rewrite keeps inode / owner / permissions.  0644 is required:
+# edge may drop privileges, so the conf must stay world-readable.
 cat "$TMP" > "$CONF" || fail "保存失败：无法写回 $CONF。"
 chmod 644 "$CONF"
 
