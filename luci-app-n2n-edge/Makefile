@@ -12,7 +12,7 @@ define Package/luci-app-n2n-edge
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
   TITLE:=N2N Edge Web UI
-  DEPENDS:=+luci-base +n2n
+  DEPENDS:=+luci-base +n2n-edge
   PKGARCH:=all
 endef
 
