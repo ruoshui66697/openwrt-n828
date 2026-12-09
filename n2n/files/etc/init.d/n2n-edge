@@ -1,0 +1,33 @@
+#!/bin/sh /etc/rc.common
+# n2n edge service.
+#
+# NOTE: this binary accepts exactly ONE non-option argument (the config file).
+# Passing extra flags on the command line makes it print the short usage and
+# exit -- that is why -u/-g/-r/-d live as ACTIVE LINES in /etc/n2n/edge.conf
+# instead of being appended to procd_set_param command.  n2n-edge-apply keeps
+# those lines and guarantees they exist on the first save.
+
+START=90
+STOP=10
+
+USE_PROCD=1
+PROG=/usr/bin/n2n-edge
+CONFIGFILE=/etc/n2n/edge.conf
+
+start_service() {
+        procd_open_instance
+        procd_set_param command "$PROG" "$CONFIGFILE"
+        procd_set_param file "$CONFIGFILE"
+        procd_set_param respawn
+        procd_close_instance
+}
+
+stop_service()
+{
+        service_stop "$PROG"
+}
+
+service_triggers()
+{
+        procd_add_reload_trigger "n2n-edge"
+}
