@@ -1,3 +1,12 @@
+# 文件 5：N2N 启动脚本
+
+- **仓库路径（fro-zero）**：`n2n/files/etc/init.d/n2n-edge`
+- **覆盖方式**：整份替换（内容与现版功能一致，覆盖与否都行）
+- **本文件不改**：仍只把一个 conf 路径交给 procd。`-u 0` / `-g 0` / `-r` / `-d n2n0` 都在 conf 里生效，不在命令行追加 flag
+
+## 完整内容
+
+```sh
 #!/bin/sh /etc/rc.common
 # n2n edge service.
 #
@@ -31,3 +40,8 @@ service_triggers()
 {
         procd_add_reload_trigger "n2n-edge"
 }
+```
+
+## 说明（一句话）
+
+五个文件到齐：apply、controller、view、conf 模板、init 脚本。init 是唯一不用改的，放这儿只为凑齐顺序。
