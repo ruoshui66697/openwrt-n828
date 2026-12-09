@@ -1,118 +1,102 @@
 #!/bin/sh
-# Rewrite the managed lines of /etc/n2n/edge.conf.
+# Rewrite only the managed lines of /etc/n2n/edge.conf.
 # Reads 4 values (community, key, supernode, tunnel IP) from /tmp/n2n-edge.form.
-# Everything else (-M, -p, custom options, comments) is preserved verbatim.
+# Everything else (-f, -M, -p, custom options, comments) is preserved verbatim.
 #
-# ===== SYNTAX (verified on the device -- do NOT "clean this up") =====
-# This n2n v3.0.0 build parses config lines as "-x value" (SPACE).
-# Writing "-x=value" makes sendto() fail with EINVAL(22) and fills the log
-# with "supernode not responding": the value is taken literally including
-# the leading '=' (e.g. supernode host becomes "=ouno.eu.org:10090"),
-# so community / supernode never match the other end.
-# The old template's COMMENTED examples "-c=xxx" were misleading; comments
-# are never parsed, which is why they did no harm.
-# The working command line is:
-#   n2n-edge -c <v> -k <v> -l <v> -a static:<ip>/24 -d n2n0 -u 0 -g 0 -r ...
-# and the config file follows the same "-x value" convention.
-# ====================================================================
+# This binary parses "-x value" (SPACE), never "-x=value" (EQUALS).
+# An equals sign is swallowed into the value -> sendto EINVAL(22).
+# So ALL active lines below use the space form.
 
 CONF=/etc/n2n/edge.conf
 FORM=/tmp/n2n-edge.form
-RESULT=/tmp/n2n-edge.result
-RC=/tmp/n2n-edge.rc
+RESULT=/tmp/n2n-edge.last
+INIT=/etc/init.d/n2n-edge
+
 TMP=$(mktemp /tmp/n2n-edge.conf.XXXXXX) || exit 1
 trap 'rm -f "$TMP"' EXIT HUP INT TERM
 
 fail() {
-    printf '%s\n' "$1" > "$RESULT"
-    printf '1\n' > "$RC"
-    echo "$1" >&2
+    printf 'ERROR: %s\n' "$1" > "$RESULT" 2>/dev/null
+    printf 'ERROR: %s\n' "$1" >&2
     exit 1
 }
 
-[ -s "$FORM" ] || fail "保存失败：没有收到表单数据。"
+ok() {
+    printf '%s\n' "$1" > "$RESULT" 2>/dev/null
+    printf '%s\n' "$1"
+    exit 0
+}
+
+[ -s "$FORM" ] || fail "没有表单数据"
 
 {
-    IFS= read -r C || fail "保存失败：表单数据不完整。"
-    IFS= read -r K || fail "保存失败：表单数据不完整。"
-    IFS= read -r L || fail "保存失败：表单数据不完整。"
-    IFS= read -r A || fail "保存失败：表单数据不完整。"
+    IFS= read -r C
+    IFS= read -r K
+    IFS= read -r L
+    IFS= read -r A
 } < "$FORM"
 
-# Strip CR/LF injected by the browser so a value can never become a 5th line.
-C=$(printf '%s' "$C" | tr -d '\r\n')
-K=$(printf '%s' "$K" | tr -d '\r\n')
-L=$(printf '%s' "$L" | tr -d '\r\n')
-A=$(printf '%s' "$A" | tr -d '\r\n')
+[ -n "$C" ] || fail "社区名为空，未写入、未重启"
+[ -n "$K" ] || fail "加密密钥为空，未写入、未重启"
+[ -n "$L" ] || fail "Supernode 为空，未写入、未重启"
+[ -n "$A" ] || fail "隧道 IP 为空，未写入、未重启"
 
-[ -n "$C" ] || fail "保存失败：社区名不能为空。"
-[ -n "$K" ] || fail "保存失败：加密密钥不能为空。"
-[ -n "$L" ] || fail "保存失败：Supernode 地址不能为空。"
-[ -n "$A" ] || fail "保存失败：隧道 IP 不能为空。"
+[ -f "$CONF" ] || fail "$CONF 不存在"
 
-[ -f "$CONF" ] || fail "保存失败：$CONF 不存在。"
+# Normalise the tunnel IP into "static:<addr>/<cidr>" whatever the form sent.
+A_VAL=$(printf '%s' "$A" | sed -e 's/^static://' -e 's|/[0-9][0-9]*$||')
+A_CIDR=$(printf '%s' "$A" | sed -n 's|.*/\([0-9][0-9]*\)$|\1|p')
+[ -n "$A_CIDR" ] || A_CIDR=24
+A_OUT="static:$A_VAL/$A_CIDR"
 
-# Static address is mandatory: a bare -a makes the supernode auto-assign
-# an address and overwrite the tunnel IP (10.219.85.234 in an earlier test).
-case "$A" in
-    */*) A_STATIC="$A" ;;
-    *)   A_STATIC="$A/24" ;;
-esac
-
-# Drop the 4 managed lines AND the 4 fixed lines, in BOTH "-x v" and "-x=v"
-# forms.  They are all rewritten below in the correct SPACE form, so a conf
-# left over from the broken '=' build is repaired on the first save instead
-# of leaving an '=' line behind.  Comments / blanks / everything else stay.
+# Drop managed lines in BOTH old (=) and current (space) form, keep comments,
+# blank lines and every other option (-f, -M, -p, custom) untouched.
 awk '
     /^[[:space:]]*#/  { print; next }
     /^[[:space:]]*$/  { print; next }
-    /^[[:space:]]*-[ckla]([[:space:]]|=|$)/ { next }
-    /^[[:space:]]*-d([[:space:]]|=|$)/ { next }
-    /^[[:space:]]*-u([[:space:]]|=|$)/ { next }
-    /^[[:space:]]*-g([[:space:]]|=|$)/ { next }
-    /^[[:space:]]*-r([[:space:]]|=|$)/ { next }
+    /^[[:space:]]*-[cklarudg]([[:space:]]|=|$)/ { next }
     { print }
-' "$CONF" > "$TMP" || fail "保存失败：无法读取 $CONF。"
+' "$CONF" > "$TMP" || fail "读取 $CONF 失败"
 
-# Fixed options, always written in SPACE form:
-#   -r        allow cross-subnet frames into the community (A -> B LAN needs it)
-#   -d n2n0   both ends use the same virtual interface name
-#   -u 0 / -g 0  do not drop privileges (no libcap in this build -> sendto EPERM)
+# Re-append fixed options first, then the four managed values. All SPACE form.
 {
-    printf -- '-r\n'
-    printf -- '-d n2n0\n'
-    printf -- '-u 0\n'
-    printf -- '-g 0\n'
-} >> "$TMP"
-
-# The four page-managed lines -- SPACE form, never '='.
-{
+    printf '%s\n' '-r'
+    printf '%s\n' '-d n2n0'
+    printf '%s\n' '-u 0'
+    printf '%s\n' '-g 0'
     printf -- '-c %s\n' "$C"
     printf -- '-k %s\n' "$K"
     printf -- '-l %s\n' "$L"
-    printf -- '-a static:%s\n' "$A_STATIC"
-} >> "$TMP"
+    printf -- '-a %s\n' "$A_OUT"
+} >> "$TMP" || fail "生成配置失败"
 
-# In-place rewrite keeps inode / owner / permissions.  0644 is required:
-# edge may drop privileges, so the conf must stay world-readable.
-cat "$TMP" > "$CONF" || fail "保存失败：无法写回 $CONF。"
+# In-place rewrite keeps inode / owner / permissions; force world-readable.
+cat "$TMP" > "$CONF" || fail "写入 $CONF 失败"
 chmod 644 "$CONF"
-
 rm -f "$FORM"
 
-INIT=""
-for i in /etc/init.d/n2n-edge /etc/init.d/n2n /etc/init.d/n2nedge /etc/init.d/edge; do
-    [ -x "$i" ] && { INIT=$i; break; }
-done
-[ -z "$INIT" ] && INIT=$(ls /etc/init.d/*n2n* 2>/dev/null | head -n1)
+# --- restart: make sure the OLD instance is really gone before starting ---
+# A stale instance started at boot (before the network was ready) keeps
+# emitting sendto EINVAL forever; a plain "restart" did not replace it.
+[ -x "$INIT" ] && "$INIT" stop >/dev/null 2>&1
+killall n2n-edge >/dev/null 2>&1
+sleep 1
+killall -9 n2n-edge >/dev/null 2>&1
+sleep 1
 
-if [ -n "$INIT" ] && [ -x "$INIT" ]; then
-    "$INIT" restart
+if [ -x "$INIT" ]; then
+    "$INIT" start >/dev/null 2>&1
 else
-    killall n2n-edge 2>/dev/null
+    /usr/bin/n2n-edge "$CONF" >/dev/null 2>&1 &
 fi
 
-printf '保存成功：四项已写入，edge 已重启。\n' > "$RESULT"
-printf '0\n' > "$RC"
-echo "n2n-edge-apply: done"
-exit 0
+sleep 4
+NEWPID=$(pidof n2n-edge | cut -d' ' -f1)
+[ -n "$NEWPID" ] || fail "服务重启后没有检测到 edge 进程"
+
+sleep 2
+if logread 2>/dev/null | grep -q "n2n\[$NEWPID\]: \[OK\] edge"; then
+    ok "保存成功：配置已写入，服务已重启（PID $NEWPID），supernode 已连上"
+else
+    ok "保存成功：配置已写入，服务已重启（PID $NEWPID），supernode 注册待确认，刷新页面看状态"
+fi
