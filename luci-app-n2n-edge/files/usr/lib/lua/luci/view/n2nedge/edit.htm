@@ -1,97 +1,161 @@
 <%+header%>
 <%
-  local sys = require "luci.sys"
-
-  local function esc(s)
-    return tostring(s or ""):gsub("&","&amp;"):gsub("<","&lt;"):gsub(">","&gt;"):gsub('"',"&quot;")
+  local function esc(x)
+    local s = tostring(x == nil and "" or x)
+    s = s:gsub("&", "&amp;")
+    s = s:gsub("<", "&lt;")
+    s = s:gsub(">", "&gt;")
+    s = s:gsub('"', "&quot;")
+    s = s:gsub("'", "&#39;")
+    return s
   end
-  local function trim(s)
-    return tostring(s or ""):gsub("^%s+",""):gsub("%s+$","")
+  local function trim(x)
+    local s = tostring(x == nil and "" or x)
+    s = s:gsub("^%s+", "")
+    s = s:gsub("%s+$", "")
+    return s
+  end
+  local function sh(cmd)
+    local ok, out = pcall(function()
+      local h = io.popen(cmd .. " 2>/dev/null")
+      if not h then return "" end
+      local r = h:read("*a") or ""
+      h:close()
+      return r
+    end)
+    if not ok then return "" end
+    return trim(out)
+  end
+  local function readf(p)
+    local f = io.open(p, "r")
+    if not f then return "" end
+    local s = f:read("*a") or ""
+    f:close()
+    return s
   end
 
-  -- Four boxes: read ONLY active lines, skip every comment line.
-  -- Both "-x value" and old "-x=value" accepted, so old conf still fills in.
   local C, K, L, A = "", "", "", ""
-  local f = io.open("/etc/n2n/edge.conf", "r")
-  if f then
-    for line in f:lines() do
-      local s = line:gsub("^%s+","")
-      if s:sub(1,1) ~= "#" then
-        local v
-        v = s:match("^%-c[ =]+(.+)$") ; if v then C = trim(v) end
-        v = s:match("^%-k[ =]+(.+)$") ; if v then K = trim(v) end
-        v = s:match("^%-l[ =]+(.+)$") ; if v then L = trim(v) end
-        v = s:match("^%-a[ =]+(.+)$") ; if v then
-          A = trim(v):gsub("^static:",""):gsub("/%d+$","")
+  if type(vals) == "table" then
+    C = trim(vals.c)
+    K = trim(vals.k)
+    L = trim(vals.l)
+    A = trim(vals.a)
+  else
+    local body = readf("/etc/n2n/edge.conf")
+    for line in body:gmatch("[^\r\n]+") do
+      local s = trim(line)
+      if s ~= "" and s:sub(1, 1) ~= "#" then
+        local key, val = s:match("^%-([ckla])[%s=]+(.+)$")
+        if key then
+          val = trim(val)
+          if key == "a" then
+            local ip = val:gsub("^static:%s*", "")
+            ip = ip:gsub("/%d+%s*$", "")
+            A = trim(ip)
+          elseif key == "c" then C = val
+          elseif key == "k" then K = val
+          elseif key == "l" then L = val
+          end
         end
       end
     end
-    f:close()
   end
 
-  -- Last save result, written by n2n-edge-apply to /tmp/n2n-edge.last
-  local last = "尚无保存记录"
-  local lf = io.open("/tmp/n2n-edge.last", "r")
-  if lf then last = trim(lf:read("*a")); lf:close() end
+  local last = trim(readf("/tmp/n2n-edge.last"))
+  if last == "" and result_msg ~= nil then last = trim(result_msg) end
   if last == "" then last = "尚无保存记录" end
-  local last_ok = last:find("^保存成功") ~= nil
+  local last_ok = (last:find("保存成功", 1, true) ~= nil)
 
-  -- Live state: read process /proc / kernel / log NOW, not from conf text.
-  local pid  = trim(sys.exec("pidof n2n-edge 2>/dev/null | cut -d' ' -f1"))
-  local psln = trim(sys.exec("ps 2>/dev/null | grep '[n]2n-edge' | head -1"))
-  local user = psln:match("^%s*(%S+)") or "—"
-  local cmd  = psln ~= "" and psln or "—"
-  local ifc  = sys.exec("ifconfig n2n0 2>/dev/null")
-  local addr = ifc:match("inet addr:([%d%.]+)") or "—"
-  local mtu  = ifc:match("MTU:(%d+)") or "—"
-  local rx   = ifc:match("RX packets:(%d+)") or "0"
-  local tx   = ifc:match("TX packets:(%d+)") or "0"
-
-  local reg_raw = trim(sys.exec("logread 2>/dev/null | grep -iE 'edge <<<|supernode not responding|sendto failed' | tail -1"))
-  local reg
-  if reg_raw:find("edge <<<", 1, true) then
-    reg = "已连上"
-  elseif reg_raw ~= "" then
-    reg = "未响应（注册包未发出 / supernode 没回）"
-  else
-    reg = "无最近记录"
+  local st = (type(status) == "table") and status or {}
+  local pid = trim(st.pid or "")
+  if pid == "" then
+    pid = sh("pidof n2n-edge | cut -d' ' -f1"):match("%d+") or ""
   end
-  local reg_ok = (reg == "已连上")
+  local running = (pid ~= "")
 
-  local has_r = trim(sys.exec("grep -q '^-r' /etc/n2n/edge.conf 2>/dev/null && echo yes"))
-  local bad_eq = tonumber(trim(sys.exec("grep -c '^-.*=' /etc/n2n/edge.conf 2>/dev/null"))) or 0
+  local uid = trim(st.uid or "")
+  if uid == "" and running then
+    uid = readf("/proc/" .. pid .. "/status"):match("Uid:%s*(%d+)") or "-"
+  end
+  if uid == "" then uid = "-" end
+  local uid_txt = uid
+  if uid == "0" then uid_txt = "0（root，不降权）" end
+
+  local cmdline = trim(st.cmdline or "")
+  if cmdline == "" and running then
+    cmdline = sh("tr '\\0' ' ' < /proc/" .. pid .. "/cmdline")
+  end
+  if cmdline == "" then cmdline = "—" end
+
+  local ifname = trim(st.ifname or "")
+  if ifname == "" then ifname = "n2n0" end
+  local ifc = sh("ifconfig " .. ifname)
+
+  local addr = trim(st.addr or "")
+  if addr == "" or addr == "未获取到地址" then
+    addr = ifc:match("inet addr:([%d%.]+)") or "未获取到地址"
+  end
+  local mtu = trim(st.mtu or "")
+  if mtu == "" or mtu == "-" then mtu = ifc:match("MTU:(%d+)") or "-" end
+  local rx = trim(st.rx or "")
+  if rx == "" or rx == "-" then
+    rx = readf("/sys/class/net/" .. ifname .. "/statistics/rx_packets"):match("%d+")
+         or ifc:match("RX packets:(%d+)") or "0"
+  end
+  local tx = trim(st.tx or "")
+  if tx == "" or tx == "-" then
+    tx = readf("/sys/class/net/" .. ifname .. "/statistics/tx_packets"):match("%d+")
+         or ifc:match("TX packets:(%d+)") or "0"
+  end
+
+  local super_msg = trim(st.super_msg or "")
+  local super_ok = st.super_ok
+  if super_msg == "" then
+    local lg = sh("logread | grep -iE 'edge <<<|supernode not responding|sendto failed' | tail -1")
+    if lg == "" then
+      super_msg, super_ok = "无最近记录", nil
+    elseif lg:find("edge <<<", 1, true) then
+      super_msg, super_ok = "已连上 supernode", true
+    else
+      super_msg, super_ok = "supernode 未响应（注册包未发出）", false
+    end
+  end
+
+  local has_r = (sh("grep -q '^[[:space:]]*-r[[:space:]]*$' /etc/n2n/edge.conf && echo yes") == "yes")
+  local eq_cnt = sh("grep -c '^[[:space:]]*-[A-Za-z][A-Za-z]*=' /etc/n2n/edge.conf")
+  local eq_bad = ((eq_cnt:match("%d+") or "0") ~= "0")
 %>
 
-<h2><%:N2N 客户端%></h2>
+<h2>N2N 客户端</h2>
 
 <form method="post" action="">
+  <input type="hidden" name="token" value="<%=esc(token or "")%>" />
   <fieldset class="cbi-section">
-    <legend><%:隧道参数%></legend>
+    <legend>隧道参数</legend>
 
     <div class="cbi-value">
-      <label class="cbi-value-title" for="c"><%:社区名%></label>
+      <label class="cbi-value-title" for="c">社区名</label>
       <div class="cbi-value-field">
         <input type="text" class="cbi-input-text" id="c" name="c" value="<%=esc(C)%>" />
       </div>
     </div>
 
     <div class="cbi-value">
-      <label class="cbi-value-title" for="k"><%:加密密钥%></label>
+      <label class="cbi-value-title" for="k">加密密钥</label>
       <div class="cbi-value-field">
-        <!-- 普通文本框，明文显示，不用 password -->
         <input type="text" class="cbi-input-text" id="k" name="k" value="<%=esc(K)%>" />
       </div>
     </div>
 
     <div class="cbi-value">
-      <label class="cbi-value-title" for="l"><%:Supernode 地址:端口%></label>
+      <label class="cbi-value-title" for="l">Supernode 地址:端口</label>
       <div class="cbi-value-field">
         <input type="text" class="cbi-input-text" id="l" name="l" value="<%=esc(L)%>" />
       </div>
     </div>
 
     <div class="cbi-value">
-      <label class="cbi-value-title" for="a"><%:隧道 IP%></label>
+      <label class="cbi-value-title" for="a">隧道 IP</label>
       <div class="cbi-value-field">
         <input type="text" class="cbi-input-text" id="a" name="a" value="<%=esc(A)%>" />
       </div>
@@ -100,16 +164,16 @@
     <div class="cbi-value">
       <label class="cbi-value-title">&#160;</label>
       <div class="cbi-value-field">
-        <input type="submit" class="cbi-button cbi-button-apply" value="<%:保存并应用%>" />
+        <input type="submit" class="cbi-button cbi-button-apply" name="save" value="保存并应用" />
       </div>
     </div>
   </fieldset>
 </form>
 
 <fieldset class="cbi-section">
-  <legend><%:最后一次保存%></legend>
+  <legend>最后一次保存</legend>
   <div class="cbi-value">
-    <label class="cbi-value-title"><%:结果%></label>
+    <label class="cbi-value-title">结果</label>
     <div class="cbi-value-field">
       <% if last_ok then %>
         <span style="color:#2a7"><%=esc(last)%></span>
@@ -121,12 +185,12 @@
 </fieldset>
 
 <fieldset class="cbi-section">
-  <legend><%:当前运行状态（每次打开本页实时读取）%></legend>
+  <legend>当前运行状态（每次打开本页实时读取）</legend>
 
   <div class="cbi-value">
-    <label class="cbi-value-title"><%:edge 进程%></label>
+    <label class="cbi-value-title">edge 进程</label>
     <div class="cbi-value-field">
-      <% if pid ~= "" then %>
+      <% if running then %>
         <span style="color:#2a7">运行中（PID <%=esc(pid)%>）</span>
       <% else %>
         <span style="color:#c33">未运行</span>
@@ -135,48 +199,48 @@
   </div>
 
   <div class="cbi-value">
-    <label class="cbi-value-title"><%:Supernode 注册%></label>
+    <label class="cbi-value-title">Supernode 注册</label>
     <div class="cbi-value-field">
-      <% if reg_ok then %>
-        <span style="color:#2a7"><%=esc(reg)%></span>
+      <% if super_ok == true then %>
+        <span style="color:#2a7"><%=esc(super_msg)%></span>
       <% else %>
-        <span style="color:#c33"><%=esc(reg)%></span>
+        <span style="color:#c33"><%=esc(super_msg)%></span>
       <% end %>
     </div>
   </div>
 
   <div class="cbi-value">
-    <label class="cbi-value-title"><%:实际运行 UID%></label>
-    <div class="cbi-value-field"><%=esc(user)%></div>
+    <label class="cbi-value-title">实际运行 UID</label>
+    <div class="cbi-value-field"><%=esc(uid_txt)%></div>
   </div>
 
   <div class="cbi-value">
-    <label class="cbi-value-title"><%:进程命令行%></label>
-    <div class="cbi-value-field"><%=esc(cmd)%></div>
+    <label class="cbi-value-title">进程命令行</label>
+    <div class="cbi-value-field"><%=esc(cmdline)%></div>
   </div>
 
   <div class="cbi-value">
-    <label class="cbi-value-title"><%:虚拟网卡 / 当前地址%></label>
-    <div class="cbi-value-field">n2n0 / <%=esc(addr)%> &#160; MTU <%=esc(mtu)%></div>
+    <label class="cbi-value-title">虚拟网卡 / 当前地址</label>
+    <div class="cbi-value-field"><%=esc(ifname)%> / <%=esc(addr)%> &#160; MTU <%=esc(mtu)%></div>
   </div>
 
   <div class="cbi-value">
-    <label class="cbi-value-title"><%:收发包计数%></label>
+    <label class="cbi-value-title">收发包计数</label>
     <div class="cbi-value-field">RX <%=esc(rx)%> / TX <%=esc(tx)%></div>
   </div>
 
   <div class="cbi-value">
-    <label class="cbi-value-title"><%:跨网段转发 (-r)%></label>
+    <label class="cbi-value-title">跨网段转发 (-r)</label>
     <div class="cbi-value-field">
-      <% if has_r == "yes" then %><span style="color:#2a7">已启用</span><% else %><span style="color:#c33">未启用</span><% end %>
+      <% if has_r then %><span style="color:#2a7">已启用</span><% else %><span style="color:#c33">未启用</span><% end %>
     </div>
   </div>
 
   <div class="cbi-value">
-    <label class="cbi-value-title"><%:配置写法%></label>
+    <label class="cbi-value-title">配置写法</label>
     <div class="cbi-value-field">
-      <% if bad_eq > 0 then %>
-        <span style="color:#c33">检测到 <%=bad_eq%> 行 "-x=值"（等号写法），点一次「保存并应用」会自动改回空格写法</span>
+      <% if eq_bad then %>
+        <span style="color:#c33">检测到 -x=值 等号写法，点一次「保存并应用」会自动改回空格写法</span>
       <% else %>
         <span style="color:#2a7">空格写法，正常</span>
       <% end %>
