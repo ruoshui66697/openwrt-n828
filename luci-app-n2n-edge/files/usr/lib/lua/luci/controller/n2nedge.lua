@@ -1,6 +1,9 @@
--- LuCI controller for the N2N edge page.
--- The page writes 4 values through /usr/libexec/n2n-edge-apply; everything
--- else shown here is read-only status (no UCI, no config edits from Lua).
+-- LuCI controller：N2N 客户端（挂在「服务」下）
+--
+-- 分工：
+--   状态区  -> 每次打开页面实时读进程 / 接口 / 系统日志，不靠 conf 文本判断运行
+--   四个框  -> 从 edge.conf 回填上次保存的值（conf 是唯一持久化处）
+--   保存    -> 写 4 行表单交给 /usr/libexec/n2n-edge-apply，再回显结果
 
 module("luci.controller.n2nedge", package.seeall)
 
@@ -12,7 +15,8 @@ local APPLY  = "/usr/libexec/n2n-edge-apply"
 local IFNAME = "n2n0"
 
 function index()
-    entry({"admin", "network", "n2nedge"}, call("action_edit"), _("N2N 客户端"), 90)
+    -- 上级菜单从「网络」改回「服务」；菜单文字保持 N2N 客户端
+    entry({"admin", "services", "n2nedge"}, call("action_edit"), _("N2N 客户端"), 90)
 end
 
 local function trim(s)
@@ -20,7 +24,7 @@ local function trim(s)
 end
 
 local function one_line(s)
-    -- a form value must never inject an extra line into the 4-line form file
+    -- 表单值不能带换行，否则会多出第 5 行
     return (tostring(s or ""):gsub("[\r\n]", ""))
 end
 
@@ -40,19 +44,30 @@ local function read_file(path)
     return s
 end
 
+-- ---------- 表单回填：读 conf，但只用来填四个框 ----------
+local function plain_ip(a)
+    local s = tostring(a or "")
+    s = s:gsub("^%s*static:%s*", "")     -- 去掉 apply 加的 static: 前缀
+    s = s:gsub("/%d+%s*$", "")           -- 去掉 /24，框里只留纯 IP
+    return trim(s)
+end
+
 local function conf_values()
     local v = { c = "", k = false, l = "", a = "", d = "", r = false,
-                u = "", g = "", m = "", f = false }
+                u = "", g = "", m = "", f = false, eqform = false,
+                k_plain = "" }
     local body = read_file(CONF)
     if not body then return v end
     for line in body:gmatch("[^\r\n]+") do
         local ln = trim(line)
         if ln ~= "" and ln:sub(1, 1) ~= "#" then
-            local key, val = ln:match("^%-([A-Za-z]+)%s*[=:]?%s*(.*)$")
+            -- 兼容 "-x 值"（正确写法）与 "-x=值"（旧的错误写法）
+            local key, sep, val = ln:match("^%-([A-Za-z]+)([=:]?)(.*)$")
             if key then
                 val = trim(val or "")
+                if sep == "=" then v.eqform = true end
                 if     key == "c" then v.c = val
-                elseif key == "k" then v.k = (val ~= "")
+                elseif key == "k" then v.k = (val ~= ""); v.k_plain = val
                 elseif key == "l" then v.l = val
                 elseif key == "a" then v.a = val
                 elseif key == "d" then v.d = val
@@ -68,44 +83,87 @@ local function conf_values()
     return v
 end
 
-local function running()
-    local pid = sh("pidof n2n-edge")
-    if pid == "" then return false, "" end
-    return true, (pid:match("%d+") or pid)
-end
+-- ---------- 实时状态：全部来自进程 / 内核 / 系统日志 ----------
+local function live_status()
+    local s = {}
 
-local function iface()
-    local addr = sh("ip -4 addr show " .. IFNAME)
-    local ip = addr:match("inet%s+(%d+%.%d+%.%d+%.%d+/%d+)")
+    local pid = sh("pidof n2n-edge"):match("%d+") or ""
+    s.pid = pid
+    s.running = (pid ~= "")
+    s.uid = "-"
+    s.cmdline = ""
+
+    if s.running then
+        local st = read_file("/proc/" .. pid .. "/status") or ""
+        s.uid = st:match("Uid:%s*(%d+)") or "-"          -- 真实 UID，不从 conf 推
+        local cl = read_file("/proc/" .. pid .. "/cmdline")
+        if cl then
+            local ok, out = pcall(function() return (cl:gsub("%z", " ")) end)
+            s.cmdline = trim(ok and out or cl)
+        end
+    end
+
+    local ipout = sh("ip -4 addr show " .. IFNAME)
+    local ip = ipout:match("inet%s+(%d+%.%d+%.%d+%.%d+/%d+)")
     if not ip then
         local legacy = sh("ifconfig " .. IFNAME .. " | grep 'inet addr'")
         local a = legacy:match("inet addr:(%d+%.%d+%.%d+%.%d+)")
         local m = legacy:match("Mask:(%S+)")
         if a then ip = a .. (m and (" / " .. m) or "") end
     end
-    local mtu = sh("cat /sys/class/net/" .. IFNAME .. "/mtu")
-    if mtu == "" then mtu = "-" end
-    return IFNAME, (ip or "未获取到地址"), mtu
+    s.ifname = IFNAME
+    s.addr = ip or "未获取到地址"
+    s.mtu = sh("cat /sys/class/net/" .. IFNAME .. "/mtu")
+    if s.mtu == "" then s.mtu = "-" end
+    s.rx = sh("cat /sys/class/net/" .. IFNAME .. "/statistics/rx_packets")
+    s.tx = sh("cat /sys/class/net/" .. IFNAME .. "/statistics/tx_packets")
+    if s.rx == "" then s.rx = "-" end
+    if s.tx == "" then s.tx = "-" end
+
+    local log = sh("logread | grep -iE 'edge <<<|supernode not responding' | tail -1")
+    if log == "" then
+        s.super_ok, s.super_msg = nil, "无最近记录"
+    elseif log:find("supernode not responding") then
+        s.super_ok, s.super_msg = false, "supernode 未响应（注册包未发出）"
+    elseif log:find("edge <<<") then
+        s.super_ok, s.super_msg = true, "已连上 supernode"
+    else
+        s.super_ok, s.super_msg = nil, log
+    end
+
+    return s
 end
 
 local function last_result()
-    local rc  = trim(read_file(RC) or "")
+    local rc = trim(read_file(RC) or "")
     local msg = trim(read_file(RESULT) or "")
     if rc == "" and msg == "" then return nil, nil end
     return (rc == "0"), msg
 end
 
 local function collect()
-    local ok, pid = running()
-    local name, addr, mtu = iface()
+    local live = live_status()
+    local cv = conf_values()
     return {
-        running = ok,
-        pid     = pid,
-        ifname  = name,
-        addr    = addr,
-        mtu     = mtu,
-        conf    = conf_values(),
-        conf_ok = (read_file(CONF) ~= nil),
+        running   = live.running,
+        pid       = live.pid,
+        uid       = live.uid,
+        cmdline   = live.cmdline,
+        ifname    = live.ifname,
+        addr      = live.addr,
+        mtu       = live.mtu,
+        rx        = live.rx,
+        tx        = live.tx,
+        super_ok  = live.super_ok,
+        super_msg = live.super_msg,
+        conf      = cv,                       -- 兼容尚未更新的模板，不参与运行判定
+        conf_ok   = (read_file(CONF) ~= nil),
+        vals      = {                        -- 四个框回填值（密钥为明文）
+            c = cv.c,
+            k = cv.k_plain,
+            l = cv.l,
+            a = plain_ip(cv.a),
+        },
     }
 end
 
@@ -124,12 +182,24 @@ function action_edit()
         if f then
             f:write(c, "\n", k, "\n", l, "\n", a, "\n")
             f:close()
-            os.execute(APPLY .. " > " .. RESULT .. ".tmp 2>&1; echo $? > " .. RC)
+
+            os.remove(RESULT)
+            os.remove(RC)
+            os.execute(APPLY .. " > " .. RESULT .. ".tmp 2>&1")
             local stdout = trim(read_file(RESULT .. ".tmp") or "")
-            local msg = trim(read_file(RESULT) or "")
-            if msg == "" then
+
+            -- apply 自己写 RC / RESULT；这里只兜底「apply 根本没跑起来」
+            if not read_file(RC) then
+                local r = io.open(RC, "w")
+                if r then r:write("1\n"); r:close() end
+            end
+            if not read_file(RESULT) then
                 local out = io.open(RESULT, "w")
-                if out then out:write(stdout, "\n"); out:close() end
+                if out then
+                    out:write(stdout ~= "" and (stdout .. "\n")
+                                          or "保存失败：apply 未返回原因。\n")
+                    out:close()
+                end
             end
             os.remove(RESULT .. ".tmp")
         else
@@ -138,13 +208,17 @@ function action_edit()
             local r = io.open(RC, "w")
             if r then r:write("1\n"); r:close() end
         end
-        http.redirect(disp.build_url("admin", "network", "n2nedge"))
+
+        -- 父级已改回 services，重定向必须同步，否则保存后跳到不存在的网络路径
+        http.redirect(disp.build_url("admin", "services", "n2nedge"))
         return
     end
 
     local ok, msg = last_result()
+    local st = collect()
     tpl.render("n2nedge/edit", {
-        status     = collect(),
+        status     = st,
+        vals       = st.vals,
         result_ok  = ok,
         result_msg = msg,
     })
