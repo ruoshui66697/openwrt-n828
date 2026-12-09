@@ -1,56 +1,68 @@
 <%+header%>
-<h2>N2N 客户端配置</h2>
+<style type="text/css">
+.n2n-box { margin-bottom: 1em; }
+.n2n-box label { display:inline-block; width: 11em; vertical-align: middle; }
+.n2n-box input[type=text], .n2n-box input[type=password] { width: 22em; }
+.n2n-box div { margin: 4px 0; }
+.n2n-status { border: 1px solid #ccc; padding: .6em .8em; margin-top: 1.2em; background: #fafafa; }
+.n2n-status table { border-collapse: collapse; }
+.n2n-status td { padding: 2px 18px 2px 0; vertical-align: top; }
+.n2n-ok { color: #080; font-weight: bold; }
+.n2n-bad { color: #c00; font-weight: bold; }
+.n2n-muted { color: #666; margin-top: .3em; }
+</style>
 
-<% if err then %>
-<div class="alert-message error"><%=err%></div>
-<% end %>
+<h2><%:N2N 客户端%></h2>
 
-<form class="cbi-form" method="post" action="">
-  <fieldset class="cbi-section">
-    <legend>连接参数</legend>
-    <div class="cbi-section-node">
+<div class="n2n-box">
+<p>只修改社区名、加密密钥、Supernode、隧道 IP 四项；保存后自动重启 edge（隧道会短暂中断）。<br />
+其余参数（-d、-r、-u、-g、MTU、注释）由固件固定，页面不显示，也不会被覆盖。</p>
+</div>
 
-      <div class="cbi-value">
-        <label class="cbi-value-title" for="community">社区名 (-c)</label>
-        <div class="cbi-value-field">
-          <input class="cbi-input-text" type="text" id="community" name="community" value="<%=c%>" />
-        </div>
-      </div>
-
-      <div class="cbi-value">
-        <label class="cbi-value-title" for="key">加密密钥 (-k)</label>
-        <div class="cbi-value-field">
-          <input class="cbi-input-text" type="text" id="key" name="key" value="<%=k%>" />
-        </div>
-      </div>
-
-      <div class="cbi-value">
-        <label class="cbi-value-title" for="supernode">Supernode (-l)</label>
-        <div class="cbi-value-field">
-          <input class="cbi-input-text" type="text" id="supernode" name="supernode" value="<%=l%>" />
-          <div class="cbi-value-description">换节点只改这一栏，填 域名:端口</div>
-        </div>
-      </div>
-
-      <div class="cbi-value">
-        <label class="cbi-value-title" for="ip">隧道 IP (-a)</label>
-        <div class="cbi-value-field">
-          <input class="cbi-input-text" type="text" id="ip" name="ip" value="<%=a%>" />
-        </div>
-      </div>
-
-    </div>
-  </fieldset>
-
-  <div class="cbi-page-actions">
-    <input class="cbi-button cbi-button-apply" type="submit" name="save" value="保存并应用" />
+<form method="post" action="">
+  <div class="n2n-box">
+    <div><label for="c">社区名</label><input type="text" id="c" name="c" /></div>
+    <div><label for="k">加密密钥</label><input type="password" id="k" name="k" /></div>
+    <div><label for="l">Supernode</label><input type="text" id="l" name="l" placeholder="域名:端口" /></div>
+    <div><label for="a">隧道 IP</label><input type="text" id="a" name="a" placeholder="10.0.0.2" /></div>
+    <div style="margin-top:.8em"><input type="submit" name="save" class="cbi-button cbi-button-apply" value="<%:保存并应用%>" /></div>
   </div>
 </form>
 
-<div class="cbi-section-descr">
-  页面只管理以上四项；保存时只替换 conf 里对应的行，-f、-r、MTU 及其他原有参数、注释全部原样保留。<br />
-  保存会重启 edge，隧道会断几秒并重新打洞，正在推的流会短暂回落中继，属正常现象。<br />
-  只保留一个 Supernode：若原文件里有多行 -l，保存后会自动收敛成这一栏填的那一个。
+<% if result_ok ~= nil then %>
+<div class="n2n-status">
+  <strong>最后一次保存：</strong>
+  <% if result_ok then %>
+    <span class="n2n-ok">成功</span>
+  <% else %>
+    <span class="n2n-bad">失败</span>
+  <% end %>
+  <div class="n2n-muted"><%= result_msg %></div>
+</div>
+<% end %>
+
+<div class="n2n-status">
+  <strong>当前运行状态</strong>
+  <table>
+    <tr><td>edge 进程</td><td>
+      <% if status.running then %>
+        <span class="n2n-ok">运行中</span>（PID <%= status.pid %>）
+      <% else %>
+        <span class="n2n-bad">未运行</span>
+      <% end %>
+    </td></tr>
+    <tr><td>虚拟网卡</td><td><%= status.ifname %></td></tr>
+    <tr><td>当前地址</td><td><%= status.addr %></td></tr>
+    <tr><td>MTU</td><td><%= status.mtu %></td></tr>
+    <tr><td>社区名</td><td><%= status.conf.c ~= "" and status.conf.c or "（未设置）" %></td></tr>
+    <tr><td>加密密钥</td><td><%= status.conf.k and "已设置（不显示）" or "（未设置）" %></td></tr>
+    <tr><td>Supernode</td><td><%= status.conf.l ~= "" and status.conf.l or "（未设置）" %></td></tr>
+    <tr><td>隧道 IP（conf）</td><td><%= status.conf.a ~= "" and status.conf.a or "（未设置）" %></td></tr>
+    <tr><td>设备名 / -r</td><td><%= status.conf.d ~= "" and status.conf.d or "（未设置）" %> / <%= status.conf.r and "跨网段转发已启用" or "跨网段转发未启用" %></td></tr>
+    <tr><td>运行身份</td><td><%= status.conf.u == "0" and status.conf.g == "0" and "root（不降权）" or "默认（可能降权到 nobody）" %></td></tr>
+    <tr><td>配置文件</td><td><%= status.conf_ok and "/etc/n2n/edge.conf 可读" or "/etc/n2n/edge.conf 缺失" %></td></tr>
+  </table>
+  <div class="n2n-muted">本区域只读；数值取自 conf 与系统状态，不会随本页表单改动。</div>
 </div>
 
 <%+footer%>
