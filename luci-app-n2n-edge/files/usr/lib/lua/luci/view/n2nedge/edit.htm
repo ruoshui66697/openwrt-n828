@@ -1,8 +1,27 @@
+# 文件 3：N2N 网页端页面模板
+
+- **仓库路径（fro-zero）**：`luci-app-n2n-edge/files/usr/lib/lua/luci/view/n2nedge/edit.htm`
+- **覆盖方式**：整份替换
+- **本文件管**：四个框回填上次保存的值、密钥改成明文普通框、状态区按实时数据重新排版
+- **依赖**：需与上一个 controller 文件配套（变量名 `status` / `vals` / `result_ok` / `result_msg`）
+
+## 完整内容
+
+```html
+<%
+  local function esc(s)
+    return (tostring(s or ""):gsub("&", "&amp;")
+                             :gsub("<", "&lt;")
+                             :gsub(">", "&gt;")
+                             :gsub('"', "&quot;")
+                             :gsub("'", "&#39;"))
+  end
+%>
 <%+header%>
 <style type="text/css">
 .n2n-box { margin-bottom: 1em; }
 .n2n-box label { display:inline-block; width: 11em; vertical-align: middle; }
-.n2n-box input[type=text], .n2n-box input[type=password] { width: 22em; }
+.n2n-box input[type=text] { width: 22em; }
 .n2n-box div { margin: 4px 0; }
 .n2n-status { border: 1px solid #ccc; padding: .6em .8em; margin-top: 1.2em; background: #fafafa; }
 .n2n-status table { border-collapse: collapse; }
@@ -10,21 +29,22 @@
 .n2n-ok { color: #080; font-weight: bold; }
 .n2n-bad { color: #c00; font-weight: bold; }
 .n2n-muted { color: #666; margin-top: .3em; }
+.n2n-cmd { font-family: monospace; font-size: .9em; word-break: break-all; }
 </style>
 
 <h2><%:N2N 客户端%></h2>
 
 <div class="n2n-box">
 <p>只修改社区名、加密密钥、Supernode、隧道 IP 四项；保存后自动重启 edge（隧道会短暂中断）。<br />
-其余参数（-d、-r、-u、-g、MTU、注释）由固件固定，页面不显示，也不会被覆盖。</p>
+四个框默认显示上次保存的值；没填过才是空的。其余参数（-d、-r、-u、-g、MTU、注释）由固件固定，页面不显示，也不会被覆盖。</p>
 </div>
 
 <form method="post" action="">
   <div class="n2n-box">
-    <div><label for="c">社区名</label><input type="text" id="c" name="c" /></div>
-    <div><label for="k">加密密钥</label><input type="password" id="k" name="k" /></div>
-    <div><label for="l">Supernode</label><input type="text" id="l" name="l" placeholder="域名:端口" /></div>
-    <div><label for="a">隧道 IP</label><input type="text" id="a" name="a" placeholder="10.0.0.2" /></div>
+    <div><label for="c">社区名</label><input type="text" id="c" name="c" value="<%= esc(vals.c) %>" /></div>
+    <div><label for="k">加密密钥</label><input type="text" id="k" name="k" value="<%= esc(vals.k) %>" /></div>
+    <div><label for="l">Supernode</label><input type="text" id="l" name="l" placeholder="域名:端口" value="<%= esc(vals.l) %>" /></div>
+    <div><label for="a">隧道 IP</label><input type="text" id="a" name="a" placeholder="10.0.0.2" value="<%= esc(vals.a) %>" /></div>
     <div style="margin-top:.8em"><input type="submit" name="save" class="cbi-button cbi-button-apply" value="<%:保存并应用%>" /></div>
   </div>
 </form>
@@ -37,32 +57,58 @@
   <% else %>
     <span class="n2n-bad">失败</span>
   <% end %>
-  <div class="n2n-muted"><%= result_msg %></div>
+  <div class="n2n-muted"><%= esc(result_msg) %></div>
 </div>
 <% end %>
 
 <div class="n2n-status">
-  <strong>当前运行状态</strong>
+  <strong>当前运行状态（实时读取）</strong>
   <table>
+    <tr><td>Supernode 注册</td><td>
+      <% if status.super_ok == true then %>
+        <span class="n2n-ok"><%= esc(status.super_msg) %></span>
+      <% elseif status.super_ok == false then %>
+        <span class="n2n-bad"><%= esc(status.super_msg) %></span>
+      <% else %>
+        <span class="n2n-muted"><%= esc(status.super_msg) %></span>
+      <% end %>
+    </td></tr>
     <tr><td>edge 进程</td><td>
       <% if status.running then %>
-        <span class="n2n-ok">运行中</span>（PID <%= status.pid %>）
+        <span class="n2n-ok">运行中</span>（PID <%= esc(status.pid) %>）
       <% else %>
         <span class="n2n-bad">未运行</span>
       <% end %>
     </td></tr>
-    <tr><td>虚拟网卡</td><td><%= status.ifname %></td></tr>
-    <tr><td>当前地址</td><td><%= status.addr %></td></tr>
-    <tr><td>MTU</td><td><%= status.mtu %></td></tr>
-    <tr><td>社区名</td><td><%= status.conf.c ~= "" and status.conf.c or "（未设置）" %></td></tr>
-    <tr><td>加密密钥</td><td><%= status.conf.k and "已设置（不显示）" or "（未设置）" %></td></tr>
-    <tr><td>Supernode</td><td><%= status.conf.l ~= "" and status.conf.l or "（未设置）" %></td></tr>
-    <tr><td>隧道 IP（conf）</td><td><%= status.conf.a ~= "" and status.conf.a or "（未设置）" %></td></tr>
-    <tr><td>设备名 / -r</td><td><%= status.conf.d ~= "" and status.conf.d or "（未设置）" %> / <%= status.conf.r and "跨网段转发已启用" or "跨网段转发未启用" %></td></tr>
-    <tr><td>运行身份</td><td><%= status.conf.u == "0" and status.conf.g == "0" and "root（不降权）" or "默认（可能降权到 nobody）" %></td></tr>
+    <tr><td>实际运行 UID</td><td>
+      <% if status.uid == "0" then %>
+        <span class="n2n-ok">0（root，不降权）</span>
+      <% else %>
+        <span class="n2n-bad"><%= esc(status.uid) %>（非 root，可能注册包发不出去）</span>
+      <% end %>
+    </td></tr>
+    <tr><td>进程命令行</td><td class="n2n-cmd"><%= esc(status.cmdline ~= "" and status.cmdline or "（未运行）") %></td></tr>
+    <tr><td>虚拟网卡</td><td><%= esc(status.ifname) %></td></tr>
+    <tr><td>当前地址</td><td><%= esc(status.addr) %></td></tr>
+    <tr><td>MTU</td><td><%= esc(status.mtu) %></td></tr>
+    <tr><td>接口收 / 发包数</td><td>RX <%= esc(status.rx) %> / TX <%= esc(status.tx) %></td></tr>
     <tr><td>配置文件</td><td><%= status.conf_ok and "/etc/n2n/edge.conf 可读" or "/etc/n2n/edge.conf 缺失" %></td></tr>
+    <% if status.conf.eqform then %>
+    <tr><td>配置写法</td><td><span class="n2n-bad">检测到 -x=值 写法：会导致 sendto EINVAL，请点一次「保存并应用」修正</span></td></tr>
+    <% end %>
   </table>
-  <div class="n2n-muted">本区域只读；数值取自 conf 与系统状态，不会随本页表单改动。</div>
+  <div class="n2n-muted">
+    进程、UID、命令行、地址、MTU、收发包数均来自 /proc、内核接口与系统日志，每次打开页面重新采集；
+    Supernode 注册取自最近一条日志，进程在跑不等于已连上社区。本区域只读。
+  </div>
 </div>
 
 <%+footer%>
+```
+
+## 说明（两句话）
+
+- 四个框用 `value=` 回填，`-a static:10.0.0.2/24` 已由 controller 还原成纯 `10.0.0.2`；密钥是 `type="text"` 明文框，明文回填。
+- 状态区不再显示 conf 里写的社区名/密钥/运行身份，改显示真实 UID、进程命令行、接口收发包数和 supernode 注册结果。
+
+后面还有：`n2n/files/etc/n2n/edge.conf`（conf 模板）、`n2n/files/etc/init.d/n2n-edge`（内容不变，覆盖与否都行）。
