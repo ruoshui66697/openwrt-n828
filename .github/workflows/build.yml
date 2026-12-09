@@ -228,18 +228,13 @@ jobs:
           cd source
           set -o pipefail
           echo "=== 开始下载 ==="
-          # u-boot 源码由 GitHub 官方镜像生成，脱离 denx.de 与失效备用源
-          mkdir -p dl
-          rm -f dl/u-boot-2018.03.tar.bz2
-          rm -rf /tmp/uboot-build /tmp/u-boot-2018.03
-          git clone --depth 1 --branch v2018.03 https://github.com/u-boot/u-boot.git /tmp/uboot-build
-          rm -rf /tmp/uboot-build/.git
-          mv /tmp/uboot-build /tmp/u-boot-2018.03
-          tar --numeric-owner --owner=0 --group=0 -cjf dl/u-boot-2018.03.tar.bz2 -C /tmp u-boot-2018.03
-          rm -rf /tmp/u-boot-2018.03
-          UB_HASH=$(sha256sum dl/u-boot-2018.03.tar.bz2 | cut -d' ' -f1)
-          sed -i "s|^PKG_HASH:=.*|PKG_HASH:=${UB_HASH}|" tools/mkimage/Makefile
-          echo ">>> u-boot 本地生成完成 hash=${UB_HASH}，make download 将跳过"
+          # 主线：OpenWrt 官方源码 CDN（按文件名归档，一次覆盖全部老包）
+          # 备选：19.07 全量 dl 快照，只接主线没取到的那几个文件
+          # download.pl 的 localmirrors() 把 DOWNLOAD_MIRROR 排在候选最前：
+          # 每个源码包单独 flock，取到且 hash 通过即停；已下成的留在 dl/，
+          # 不会被删除或重下；两线都缺时才回退到包自带老源。
+          export DOWNLOAD_MIRROR="https://sources.cdn.openwrt.org;https://gitee.com/sgu/openwrt-19.07-dl/raw/master"
+          echo ">>> 主线 CDN / 备选 Gitee 已就位"
           make download -j$(nproc) V=s 2>&1 | tee -a ../build.log
           echo "=== 开始编译 ==="
           make -j$(nproc) V=s 2>&1 | tee -a ../build.log
