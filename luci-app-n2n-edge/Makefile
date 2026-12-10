@@ -50,7 +50,7 @@ define Package/luci-app-n2n-edge/install
 	$(INSTALL_DIR) $(1)/usr/share/n2n
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/usr/bin/n2n-sn-watch.sh $(1)/usr/share/n2n/n2n-sn-watch.sh.tpl
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
-echo '#!/bin/sh' > $(1)/etc/uci-defaults/99-n2n-sn-watch
+    echo '#!/bin/sh' > $(1)/etc/uci-defaults/99-n2n-sn-watch
 	echo 'mkdir -p /etc/crontabs' >> $(1)/etc/uci-defaults/99-n2n-sn-watch
 	echo "grep -qF '0,10,30,40 * * * * /usr/bin/n2n-sn-watch.sh' /etc/crontabs/root 2>/dev/null || echo '0,10,30,40 * * * * /usr/bin/n2n-sn-watch.sh' >> /etc/crontabs/root" >> $(1)/etc/uci-defaults/99-n2n-sn-watch
 	echo 'if [ -f /usr/share/n2n/n2n-sn-watch.sh.tpl ]; then' >> $(1)/etc/uci-defaults/99-n2n-sn-watch
