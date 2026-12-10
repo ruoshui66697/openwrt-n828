@@ -42,6 +42,8 @@ jobs:
           # ---- 注入 n2n v3.0.0 包（仓库根 n2n/Makefile）----
           mkdir -p source/package/n2n
           cp n2n/Makefile source/package/n2n/Makefile
+          mkdir -p source/package/n2n/files/etc/init.d
+          cp n2n/files/etc/init.d/n2n-edge source/package/n2n/files/etc/init.d/
           # 该 Makefile 的 Build/Compile 若覆盖 CFLAGS/LDFLAGS，会丢掉源码
           # Makefile.in 自带的 "-L ."，链接时找不到 libn2n.a。这里去掉两行，
           # 让 configure 生成的 CFLAGS/LDFLAGS 原样生效；幂等，修订版同样适用。
