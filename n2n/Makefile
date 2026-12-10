@@ -97,8 +97,8 @@ endef
 define Package/n2n-edge/install
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/edge $(1)/usr/bin/n2n-edge
-	$(INSTALL_DIR) $(1)/etc/init.d
-    $(INSTALL_BIN) ./files/etc/init.d/n2n-edge $(1)/etc/init.d/n2n-edge
+	$(INSTALL_DIR) $(1)/etc/init.d; $(INSTALL_BIN) ./files/etc/init.d/n2n-edge $(1)/etc/init.d/n2n-edge
+
 	$(INSTALL_DIR) $(1)/etc/n2n
 	$(INSTALL_CONF) $(PKG_BUILD_DIR)/packages/etc/n2n/edge.conf.sample $(1)/etc/n2n/edge.conf
 endef
