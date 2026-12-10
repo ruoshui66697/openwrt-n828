@@ -177,10 +177,16 @@ function action_edit()
         local k = one_line(http.formvalue("k"))
         local l = one_line(http.formvalue("l"))
         local a = one_line(http.formvalue("a"))
+        -- 主备切换三项：随四框一起交给 apply，绝不写进 edge.conf
+        local fo = one_line(http.formvalue("failover"))
+        local bk = one_line(http.formvalue("backup"))
+        local pe = one_line(http.formvalue("peer"))
+        if fo ~= "1" then fo = "0" end
 
         local f = io.open(FORM, "w")
         if f then
-            f:write(c, "\n", k, "\n", l, "\n", a, "\n")
+            f:write(c, "\n", k, "\n", l, "\n", a, "\n",
+                    fo, "\n", bk, "\n", pe, "\n")
             f:close()
 
             os.remove(RESULT)
