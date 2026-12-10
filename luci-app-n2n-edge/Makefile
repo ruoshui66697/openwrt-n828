@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-n2n-edge
 PKG_VERSION:=1.0
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 PKG_LICENSE:=MIT
 
 include $(INCLUDE_DIR)/package.mk
@@ -23,6 +23,7 @@ endef
 
 define Package/luci-app-n2n-edge/conffiles
 /etc/n2n/failover.conf
+/etc/crontabs/root
 endef
 
 define Build/Prepare
@@ -49,6 +50,10 @@ define Package/luci-app-n2n-edge/install
 	$(INSTALL_BIN)  $(PKG_BUILD_DIR)/usr/bin/n2n-sn-watch.sh $(1)/usr/bin/
 	$(INSTALL_DIR) $(1)/usr/share/n2n
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/usr/bin/n2n-sn-watch.sh $(1)/usr/share/n2n/n2n-sn-watch.sh.tpl
+	$(INSTALL_DIR) $(1)/root
+	$(INSTALL_BIN)  $(PKG_BUILD_DIR)/root/wifi_failover.sh $(1)/root/
+	$(INSTALL_DIR) $(1)/etc/crontabs
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/etc/crontabs/root $(1)/etc/crontabs/
 	$(INSTALL_DIR) $(1)/etc/uci-defaults; echo '#!/bin/sh' > $(1)/etc/uci-defaults/99-n2n-sn-watch
 
 	echo 'mkdir -p /etc/crontabs' >> $(1)/etc/uci-defaults/99-n2n-sn-watch
@@ -56,6 +61,7 @@ define Package/luci-app-n2n-edge/install
 	echo 'if [ -f /usr/share/n2n/n2n-sn-watch.sh.tpl ]; then' >> $(1)/etc/uci-defaults/99-n2n-sn-watch
 	echo 'grep -q "FO_CONF=/etc/n2n/failover.conf" /usr/bin/n2n-sn-watch.sh 2>/dev/null || { cat /usr/share/n2n/n2n-sn-watch.sh.tpl > /usr/bin/n2n-sn-watch.sh; chmod 755 /usr/bin/n2n-sn-watch.sh; }' >> $(1)/etc/uci-defaults/99-n2n-sn-watch
 	echo 'fi' >> $(1)/etc/uci-defaults/99-n2n-sn-watch
+	echo '/etc/init.d/cron enable >/dev/null 2>&1' >> $(1)/etc/uci-defaults/99-n2n-sn-watch
 	echo '/etc/init.d/cron restart >/dev/null 2>&1' >> $(1)/etc/uci-defaults/99-n2n-sn-watch
 	echo 'exit 0' >> $(1)/etc/uci-defaults/99-n2n-sn-watch
 	chmod 755 $(1)/etc/uci-defaults/99-n2n-sn-watch
