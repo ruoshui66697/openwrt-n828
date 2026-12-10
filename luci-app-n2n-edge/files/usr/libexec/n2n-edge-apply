@@ -34,7 +34,16 @@ ok() {
     IFS= read -r K
     IFS= read -r L
     IFS= read -r A
+    IFS= read -r FO || FO=""
+    IFS= read -r BK || BK=""
+    IFS= read -r PE || PE=""
 } < "$FORM"
+
+# 附加三项同样去 CR/LF，防止浏览器值里夹换行多出一行
+FO=$(printf '%s' "$FO" | tr -d '\r\n')
+BK=$(printf '%s' "$BK" | tr -d '\r\n')
+PE=$(printf '%s' "$PE" | tr -d '\r\n')
+FO_MSG=""
 
 [ -n "$C" ] || fail "社区名为空，未写入、未重启"
 [ -n "$K" ] || fail "加密密钥为空，未写入、未重启"
@@ -75,6 +84,44 @@ cat "$TMP" > "$CONF" || fail "写入 $CONF 失败"
 chmod 644 "$CONF"
 rm -f "$FORM"
 
+# --- 主备切换配置：独立文件，绝不写进 edge.conf ---
+# 只有新版页面（FORM 有第 5 行起）才更新；旧页面 4 行时原文件保持不动。
+# main 取主节点框的值，脚本切到备用后靠它认回"主"，不靠 conf 当前 -l。
+FO_CONF=/etc/n2n/failover.conf
+if [ -n "$FO" ] || [ -n "$BK" ] || [ -n "$PE" ]; then
+    FO_EFF="$FO"
+    if [ "$FO" = "1" ]; then
+        if [ -z "$BK" ] || [ -z "$PE" ]; then
+            FO_EFF=0
+            FO_MSG="；主备切换未启用：备用地址或对端隧道 IP 为空"
+        else
+            FO_MSG="；主备切换已启用"
+        fi
+    else
+        FO_MSG="；主备切换已停用，节点按主节点框归回主"
+    fi
+
+    mkdir -p /etc/n2n 2>/dev/null
+    FOT=$(mktemp /tmp/n2n-fo.XXXXXX) || FOT=""
+    if [ -n "$FOT" ]; then
+        {
+            printf '%s\n' '# 主备切换配置：不参与 edge.conf，备用地址不会变成第二个 -l'
+            printf 'failover=%s\n' "$FO_EFF"
+            printf 'main=%s\n'    "$L"
+            printf 'backup=%s\n'  "$BK"
+            printf 'peer=%s\n'    "$PE"
+        } > "$FOT"
+        if cat "$FOT" > "$FO_CONF" 2>/dev/null; then
+            chmod 644 "$FO_CONF"
+        else
+            FO_MSG="；主备切换配置写入失败（四框已保存）"
+        fi
+        rm -f "$FOT"
+    else
+        FO_MSG="；主备切换配置写入失败（四框已保存）"
+    fi
+fi
+
 # --- restart: make sure the OLD instance is really gone before starting ---
 # A stale instance started at boot (before the network was ready) keeps
 # emitting sendto EINVAL forever; a plain "restart" did not replace it.
@@ -96,7 +143,7 @@ NEWPID=$(pidof n2n-edge | cut -d' ' -f1)
 
 sleep 2
 if logread 2>/dev/null | grep -q "n2n\[$NEWPID\]: \[OK\] edge"; then
-    ok "保存成功：配置已写入，服务已重启（PID $NEWPID），supernode 已连上"
+    ok "保存成功：配置已写入，服务已重启（PID $NEWPID），supernode 已连上$FO_MSG"
 else
-    ok "保存成功：配置已写入，服务已重启（PID $NEWPID），supernode 注册待确认，刷新页面看状态"
+    ok "保存成功：配置已写入，服务已重启（PID $NEWPID），supernode 注册待确认，刷新页面看状态$FO_MSG"
 fi
