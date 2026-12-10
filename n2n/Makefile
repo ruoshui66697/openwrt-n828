@@ -22,7 +22,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=n2n
 PKG_VERSION:=3.0.0
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/ntop/n2n.git
@@ -98,8 +98,7 @@ define Package/n2n-edge/install
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/edge $(1)/usr/bin/n2n-edge
 	$(INSTALL_DIR) $(1)/etc/init.d
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/packages/openwrt/etc/init.d/edge $(1)/etc/init.d/n2n-edge
-	sed -i -e 's|PROG=/usr/bin/edge|PROG=/usr/bin/n2n-edge|' -e 's|procd_add_reload_trigger "edge"|procd_add_reload_trigger "n2n-edge"|' $(1)/etc/init.d/n2n-edge
+    $(INSTALL_BIN) ./files/etc/init.d/n2n-edge $(1)/etc/init.d/n2n-edge
 	$(INSTALL_DIR) $(1)/etc/n2n
 	$(INSTALL_CONF) $(PKG_BUILD_DIR)/packages/etc/n2n/edge.conf.sample $(1)/etc/n2n/edge.conf
 endef
