@@ -34,6 +34,44 @@
     return s
   end
 
+  -- 现场探测对端隧道 IP：与 n2n-sn-watch.sh 同口径 ping -c 2 -W 2
+  -- 只读、不写任何文件；每次打开本页跑一次，最坏阻塞约 3-4 秒
+  local function ping_peer(host)
+    local h0 = trim(host or "")
+    if h0 == "" then
+      return nil, "未配置对端隧道 IP（在上方「对端隧道 IP」框填入 A 的地址并保存）"
+    end
+    -- 只允许域名 / IPv4 字符，避免把表单值拼进 shell
+    local safe = h0:gsub("[^%w%.%-_:]", "")
+    if safe == "" or safe ~= h0 then
+      return nil, "对端地址含非法字符：" .. h0
+    end
+    local okc, out = pcall(function()
+      local h = io.popen("ping -c 2 -W 2 " .. safe .. " 2>/dev/null")
+      if not h then return "" end
+      local r = h:read("*a") or ""
+      h:close()
+      return r
+    end)
+    if not okc then out = "" end
+    out = tostring(out or "")
+    if out == "" then
+      return false, "探测未返回结果（ping 命令不可用或被拦截）"
+    end
+
+    -- busybox: "round-trip min/avg/max = a/b/c ms"；iputils: "rtt min/avg/max/mdev = a/b/c/d ms"
+    local avg = out:match("min/avg/max[^=]*=%s*[%d%.]+/([%d%.]+)/")
+    if not avg then avg = out:match("time=([%d%.]+)") end
+    local loss = out:match("(%d+)%%%s*packet loss")
+             or out:match("(%d+)%%%s*packets? lost")
+             or "?"
+    local rtt = avg or "?"
+    if out:find("bytes from", 1, true) or avg then
+      return true, "平均延迟 " .. rtt .. " ms · 丢包 " .. loss .. "%"
+    end
+    return false, "2 包全无响应 · 丢包 " .. loss .. "%"
+  end
+
   local C, K, L, A = "", "", "", ""
   if type(vals) == "table" then
     C = trim(vals.c)
@@ -170,12 +208,15 @@
   local fo_last = sb:match("LAST='([^']*)'") or ""
   local fo_ts   = sb:match("TS='([^']*)'") or ""
   if fo_last == "" then fo_last = "尚无切换记录" end
+
+  -- 现场 ping 对端：数据源就是 failover.conf 的 peer，与守护脚本同一个值
+  local peer_ok, peer_detail = ping_peer(PE)
 %>
 
 <style type="text/css">
 .n2n-align .cbi-value { display: flex !important; align-items: center !important; clear: both; }
-.n2n-align .cbi-value-title { float: none !important; flex: 0 0 11em !important; width: 11em !important; text-align: right !important; padding: 0 !important; margin: 0 !important; line-height: 2 !important; }
-.n2n-align .cbi-value-field { float: none !important; flex: 1 1 auto !important; padding: 0 !important; margin: 0 0 0 1em !important; line-height: 2 !important; }
+.n2n-align .cbi-value-title { float: none !important; flex: 0 0 15em !important; width: 15em !important; white-space: nowrap !important; text-align: right !important; padding: 0 !important; margin: 0 !important; line-height: 2 !important; }
+.n2n-align .cbi-value-field { float: none !important; flex: 1 1 auto !important; min-width: 0 !important; padding: 0 !important; margin: 0 0 0 1em !important; line-height: 2 !important; }
 .n2n-align .cbi-value-field span { vertical-align: baseline !important; }
 </style>
 
@@ -279,6 +320,19 @@
         <span style="color:#2a7"><%=esc(super_msg)%></span>
       <% else %>
         <span style="color:#c33"><%=esc(super_msg)%></span>
+      <% end %>
+    </div>
+  </div>
+
+  <div class="cbi-value">
+    <label class="cbi-value-title">对端连接（现场 ping）</label>
+    <div class="cbi-value-field">
+      <% if peer_ok == nil then %>
+        <span style="color:#999"><%=esc(peer_detail)%></span>
+      <% elseif peer_ok then %>
+        <span style="color:#2a7">通</span> &#160; <%=esc(PE)%> &#160; <%=esc(peer_detail)%>
+      <% else %>
+        <span style="color:#c33">不通</span> &#160; <%=esc(PE)%> &#160; <%=esc(peer_detail)%>
       <% end %>
     </div>
   </div>
