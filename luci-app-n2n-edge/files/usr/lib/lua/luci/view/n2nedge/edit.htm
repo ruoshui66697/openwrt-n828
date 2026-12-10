@@ -124,6 +124,52 @@
   local has_r = (sh("grep -q '^[[:space:]]*-r[[:space:]]*$' /etc/n2n/edge.conf && echo yes") == "yes")
   local eq_cnt = sh("grep -c '^[[:space:]]*-[A-Za-z][A-Za-z]*=' /etc/n2n/edge.conf")
   local eq_bad = ((eq_cnt:match("%d+") or "0") ~= "0")
+  -- ===== 主备切换：配置只存 /etc/n2n/failover.conf，不进入 edge.conf =====
+  local FO, BK, PE, MAIN_SN = "0", "", "", ""
+  local fc = readf("/etc/n2n/failover.conf")
+  for line in fc:gmatch("[^\r\n]+") do
+    local s = trim(line)
+    if s ~= "" and s:sub(1, 1) ~= "#" then
+      local key, val = s:match("^([%w_]+)%s*=%s*(.*)$")
+      if key then
+        val = trim(val)
+        if     key == "failover" then FO = val
+        elseif key == "backup"   then BK = val
+        elseif key == "peer"     then PE = val
+        elseif key == "main"     then MAIN_SN = val
+        end
+      end
+    end
+  end
+  local fo_on = (FO == "1" or FO == "on" or FO == "yes" or FO == "true")
+  -- 主节点框始终显示用户填的主节点；脚本切到备用时只改 conf，不改这个基准
+  if MAIN_SN ~= "" then L = MAIN_SN end
+
+  -- 实时读 edge.conf 的 -l，判断当前挂在主节点还是备用节点
+  local CUR = ""
+  local cb = readf("/etc/n2n/edge.conf")
+  for line in cb:gmatch("[^\r\n]+") do
+    local s = trim(line)
+    if s ~= "" and s:sub(1, 1) ~= "#" then
+      local key, val = s:match("^%-([A-Za-z]+)[%s=]+(.+)$")
+      if key == "l" then CUR = trim(val); break end
+    end
+  end
+
+  local node_txt
+  if BK ~= "" and CUR == BK then
+    node_txt = "备用节点（" .. CUR .. "）"
+  elseif (MAIN_SN ~= "" and CUR == MAIN_SN) or (MAIN_SN == "" and CUR == L) then
+    node_txt = "主节点（" .. CUR .. "）"
+  else
+    node_txt = "自定义/未识别（" .. (CUR ~= "" and CUR or "（未设置）") .. "）"
+  end
+  if not fo_on then node_txt = node_txt .. "　［主备切换未启用］" end
+
+  local sb = readf("/etc/n2n/sn-watch.state")
+  local fo_last = sb:match("LAST='([^']*)'") or ""
+  local fo_ts   = sb:match("TS='([^']*)'") or ""
+  if fo_last == "" then fo_last = "尚无切换记录" end
 %>
 
 <style type="text/css">
@@ -165,6 +211,27 @@
       <label class="cbi-value-title" for="a">隧道 IP</label>
       <div class="cbi-value-field">
         <input type="text" class="cbi-input-text" id="a" name="a" value="<%=esc(A)%>" />
+      </div>
+    </div>
+
+    <div class="cbi-value">
+      <label class="cbi-value-title" for="fo">启用主备切换</label>
+      <div class="cbi-value-field">
+        <input type="checkbox" class="cbi-input-checkbox" id="fo" name="failover" value="1"<% if fo_on then %> checked="checked"<% end %> />
+      </div>
+    </div>
+
+    <div class="cbi-value">
+      <label class="cbi-value-title" for="bk">备用 Supernode 地址:端口</label>
+      <div class="cbi-value-field">
+        <input type="text" class="cbi-input-text" id="bk" name="backup" value="<%=esc(BK)%>" placeholder="域名:端口" />
+      </div>
+    </div>
+
+    <div class="cbi-value">
+      <label class="cbi-value-title" for="pe">对端隧道 IP（主备共用）</label>
+      <div class="cbi-value-field">
+        <input type="text" class="cbi-input-text" id="pe" name="peer" value="<%=esc(PE)%>" placeholder="10.0.0.1" />
       </div>
     </div>
 
@@ -252,6 +319,16 @@
         <span style="color:#2a7">空格写法，正常</span>
       <% end %>
     </div>
+  </div>
+
+  <div class="cbi-value">
+    <label class="cbi-value-title">当前节点（主 / 备）</label>
+    <div class="cbi-value-field"><%=esc(node_txt)%></div>
+  </div>
+
+  <div class="cbi-value">
+    <label class="cbi-value-title">上次切换动作</label>
+    <div class="cbi-value-field"><%=esc(fo_last)%><% if fo_ts ~= "" then %> &#160;（<%=esc(fo_ts)%>）<% end %></div>
   </div>
 </fieldset>
 
