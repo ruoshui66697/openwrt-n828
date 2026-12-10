@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-n2n-edge
 PKG_VERSION:=1.0
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_LICENSE:=MIT
 
 include $(INCLUDE_DIR)/package.mk
@@ -19,6 +19,10 @@ endef
 define Package/luci-app-n2n-edge/description
   LuCI page for /etc/n2n/edge.conf: community, key, supernode, tunnel IP.
   -f and -r are kept as fixed options; save restarts the edge.
+endef
+
+define Package/luci-app-n2n-edge/conffiles
+/etc/n2n/failover.conf
 endef
 
 define Build/Prepare
@@ -39,6 +43,31 @@ define Package/luci-app-n2n-edge/install
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/usr/lib/lua/luci/controller/n2nedge.lua $(1)/usr/lib/lua/luci/controller/
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/usr/lib/lua/luci/view/n2nedge/edit.htm $(1)/usr/lib/lua/luci/view/n2nedge/
 	$(INSTALL_BIN)  $(PKG_BUILD_DIR)/usr/libexec/n2n-edge-apply $(1)/usr/libexec/
+	$(INSTALL_DIR) $(1)/etc/n2n
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/etc/n2n/failover.conf $(1)/etc/n2n/
+	$(INSTALL_DIR) $(1)/usr/bin
+	$(INSTALL_BIN)  $(PKG_BUILD_DIR)/usr/bin/n2n-sn-watch.sh $(1)/usr/bin/
+	$(INSTALL_DIR) $(1)/usr/share/n2n
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/usr/bin/n2n-sn-watch.sh $(1)/usr/share/n2n/n2n-sn-watch.sh.tpl
+	$(INSTALL_DIR) $(1)/etc/uci-defaults
+	echo '#!/bin/sh' > $(1)/etc/uci-defaults/99-n2n-sn-watch
+	echo 'mkdir -p /etc/crontabs' >> $(1)/etc/uci-defaults/99-n2n-sn-watch
+	echo "grep -qF '0,10,30,40 * * * * /usr/bin/n2n-sn-watch.sh' /etc/crontabs/root 2>/dev/null || echo '0,10,30,40 * * * * /usr/bin/n2n-sn-watch.sh' >> /etc/crontabs/root" >> $(1)/etc/uci-defaults/99-n2n-sn-watch
+	echo '/etc/init.d/cron restart >/dev/null 2>&1' >> $(1)/etc/uci-defaults/99-n2n-sn-watch
+	echo 'exit 0' >> $(1)/etc/uci-defaults/99-n2n-sn-watch
+	chmod 755 $(1)/etc/uci-defaults/99-n2n-sn-watch
+endef
+
+define Package/luci-app-n2n-edge/postinst
+#!/bin/sh
+mkdir -p /etc/crontabs
+grep -qF '0,10,30,40 * * * * /usr/bin/n2n-sn-watch.sh' /etc/crontabs/root 2>/dev/null || echo '0,10,30,40 * * * * /usr/bin/n2n-sn-watch.sh' >> /etc/crontabs/root
+if [ -f /usr/share/n2n/n2n-sn-watch.sh.tpl ]; then
+    grep -q 'FO_CONF=/etc/n2n/failover.conf' /usr/bin/n2n-sn-watch.sh 2>/dev/null || { cat /usr/share/n2n/n2n-sn-watch.sh.tpl > /usr/bin/n2n-sn-watch.sh; chmod 755 /usr/bin/n2n-sn-watch.sh; }
+fi
+/etc/init.d/cron enable >/dev/null 2>&1
+/etc/init.d/cron restart >/dev/null 2>&1
+exit 0
 endef
 
 $(eval $(call BuildPackage,luci-app-n2n-edge))
