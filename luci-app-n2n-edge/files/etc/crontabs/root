@@ -1,0 +1,7 @@
+0,10,30,40 * * * * /usr/bin/n2n-sn-watch.sh
+#启动30分关LED
+* * * * * U=$(cut -d. -f1 /proc/uptime); if [ "${U:-0}" -ge 1800 ] && [ ! -f /tmp/n2n-led-off ]; then killall rssileds 2>/dev/null; for L in n828:blue:signal1 n828:blue:signal2 n828:blue:signal3; do echo none > /sys/class/leds/$L/trigger; echo 0 > /sys/class/leds/$L/brightness; done; touch /tmp/n2n-led-off; fi
+# 每3天3：05重启
+5 3 */3 * * reboot
+# WiFi 主备自动切换脚本，每 3 分钟检测一次
+#*/3 * * * * /root/wifi_failover.sh >/dev/null 2>&1
