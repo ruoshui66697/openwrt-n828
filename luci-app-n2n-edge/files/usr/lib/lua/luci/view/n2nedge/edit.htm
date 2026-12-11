@@ -1,3 +1,119 @@
+<%
+-- ============================================================
+-- A 方案：CPU 实时占用（轻量分支）
+-- cpu=1 / X-CPU:1 的请求只做 /proc/stat 增量采样，
+-- 跳过下方 5644 管理端口查询、对端 ping 与全部配置读取。
+-- ============================================================
+local function want_cpu()
+  local on = false
+  pcall(function()
+    local q = os.getenv("QUERY_STRING") or ""
+    local h = os.getenv("HTTP_X_CPU") or ""
+    if q:find("cpu=1", 1, true) or h == "1" then on = true end
+  end)
+  if not on then
+    pcall(function()
+      if luci and luci.http then
+        if tostring(luci.http.formvalue("cpu") or "") == "1" then on = true end
+        if not on and tostring(luci.http.getenv("HTTP_X_CPU") or "") == "1" then on = true end
+        if not on then
+          local q = tostring(luci.http.getenv("QUERY_STRING") or "")
+          if q:find("cpu=1", 1, true) then on = true end
+        end
+      end
+    end)
+  end
+  return on
+end
+
+local function cpu_html()
+  local bad = function(msg)
+    return '<div class="cbi-value"><label class="cbi-value-title">CPU 采样</label>'
+        .. '<div class="cbi-value-field"><span style="color:#c33">' .. msg .. '</span></div></div>'
+  end
+  local f = io.open("/proc/stat", "r")
+  if not f then return bad("无法读取 /proc/stat") end
+  local line = f:read("*l") or ""
+  f:close()
+
+  local cur = {}
+  for n in line:gmatch("%d+") do cur[#cur + 1] = tonumber(n) or 0 end
+  if #cur < 5 then return bad("/proc/stat 格式异常") end
+
+  local old = {}
+  local pf = io.open("/tmp/n2n_cpu_stat", "r")
+  if pf then
+    local s = pf:read("*a") or ""
+    pf:close()
+    for n in s:gmatch("%d+") do old[#old + 1] = tonumber(n) or 0 end
+  end
+  local wf = io.open("/tmp/n2n_cpu_stat", "w")
+  if wf then
+    wf:write(table.concat(cur, " "), "\n")
+    wf:close()
+  end
+
+  -- guest / guest_nice 已计入 user / nice，只累加前 8 项避免重复
+  local function sum8(t)
+    local s = 0
+    for i = 1, math.min(#t, 8) do s = s + (t[i] or 0) end
+    return s
+  end
+  local dt = sum8(cur) - sum8(old)
+  if #old < 5 or dt <= 0 then
+    return '<div class="cbi-value"><label class="cbi-value-title">CPU 采样</label>'
+        .. '<div class="cbi-value-field"><span style="color:#999">采样中…（下一次刷新出数）</span></div></div>'
+  end
+
+  local function d(i) return (cur[i] or 0) - (old[i] or 0) end
+  local idle = d(4) + d(5)                 -- idle + iowait
+  local busy = dt - idle
+  local function pct(x)
+    local v = 100 * x / dt
+    if v < 0 then v = 0 end
+    if v > 100 then v = 100 end
+    return math.floor(v * 10 + 0.5) / 10
+  end
+  local total = pct(busy)
+  local usr   = pct(d(1) + d(2))          -- user + nice
+  local sys   = pct(d(3))
+  local iow   = pct(d(5))
+  local irq   = pct(d(6))
+  local si    = pct(d(7))                 -- softirq
+  local tcol  = "#2a7"
+  if total >= 80 then tcol = "#c33" elseif total >= 50 then tcol = "#c80" end
+
+  local function bar(v, col)
+    return string.format(
+      '<div style="display:inline-block;vertical-align:middle;width:140px;height:8px;'
+      .. 'background:#e6e6e6;border-radius:3px;overflow:hidden;margin-right:8px">'
+      .. '<div style="width:%.1f%%;height:8px;background:%s"></div></div>', v, col)
+  end
+  local o = {}
+  local function row(label, val, col, note)
+    o[#o + 1] = '<div class="cbi-value"><label class="cbi-value-title">' .. label
+      .. '</label><div class="cbi-value-field">' .. bar(val, col)
+      .. '<strong>' .. string.format("%.1f", val) .. '%</strong>' .. (note or "")
+      .. '</div></div>'
+  end
+  row("总占用（单核）", total, tcol, ' <span style="color:#888">100 − idle</span>')
+  row("softirq 软中断", si, "#36c", ' <span style="color:#888">← 无线收发 / 转发，测速时重点看</span>')
+  row("user",   usr, "#2a7", "")
+  row("system", sys, "#c80", "")
+  row("iowait", iow, "#999", "")
+  row("irq",    irq, "#999", "")
+  o[#o + 1] = '<div class="cbi-value"><label class="cbi-value-title">采样口径</label>'
+    .. '<div class="cbi-value-field"><span style="color:#888">'
+    .. '/proc/stat 两次请求之间的增量（不是 Load Average；中断/软中断不计入 Load）</span></div></div>'
+  return table.concat(o, "\n")
+end
+
+local cpu_only = want_cpu()
+local cpu_out  = cpu_html()
+%>
+<% if cpu_only then %>
+<!--CPUBEGIN--><%=cpu_out%><!--CPUEND-->
+<% else %>
 <%+header%>
 <%
   local function esc(x)
@@ -508,4 +624,43 @@
   </div>
 </fieldset>
 
+
+<fieldset class="cbi-section n2n-align">
+  <legend>CPU 实时占用（每 2 秒刷新，仅本块更新）</legend>
+  <div id="cpu-box"><!--CPUBEGIN--><%=cpu_out%><!--CPUEND--></div>
+  <div style="color:#888;font-size:11px;line-height:1.6;padding:6px 0 0 1em">
+    首次打开显示「采样中」，下一次刷新出数（两次请求求差，不是开机平均值）。
+    单核设备直接看百分比；<strong>softirq</strong> 是中断 / 软中断上下文（无线收发、包转发），
+    Load Average 统计不到它，测速时重点看这一行。轮询走轻量分支，不会重跑 5644 查询与对端 ping。
+  </div>
+</fieldset>
+
+<script type="text/javascript">
+(function () {
+  var box = document.getElementById('cpu-box');
+  if (!box) return;
+  function pull() {
+    if (document.hidden) return;
+    var u = location.href.split('#')[0];
+    u += (u.indexOf('?') >= 0 ? '&' : '?') + 'cpu=1&_=' + Date.now();
+    fetch(u, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'X-CPU': '1' }
+    }).then(function (r) { return r.text(); })
+      .then(function (t) {
+        var M1 = '<' + '!--CPUBEGIN--' + '>';
+        var M2 = '<' + '!--CPUEND--' + '>';
+        var a = t.indexOf(M1);
+        var b = t.indexOf(M2);
+        if (a >= 0 && b > a) box.innerHTML = t.slice(a + M1.length, b);
+      })
+      .catch(function () {});
+  }
+  setInterval(pull, 2000);
+})();
+</script>
+
 <%+footer%>
+<% end %>
+
