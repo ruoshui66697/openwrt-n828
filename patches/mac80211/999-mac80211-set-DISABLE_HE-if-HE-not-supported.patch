@@ -1,0 +1,21 @@
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -4668,14 +4668,16 @@
+ 		if (!vht_cap || vht_cap[1] < sizeof(struct ieee80211_vht_cap)) {
+ 			ifmgd->flags |= IEEE80211_STA_DISABLE_VHT;
+ 			vht_oper = NULL;
+ 		}
+ 	}
+ 
+-	if (!(ifmgd->flags & IEEE80211_STA_DISABLE_HE) &&
+-	    ieee80211_get_he_sta_cap(sband)) {
++	if (!ieee80211_get_he_sta_cap(sband))
++		ifmgd->flags |= IEEE80211_STA_DISABLE_HE;
++
++	if (!(ifmgd->flags & IEEE80211_STA_DISABLE_HE)) {
+ 		const struct cfg80211_bss_ies *ies;
+ 		const u8 *he_oper_ie;
+ 
+ 		ies = rcu_dereference(cbss->ies);
+ 		he_oper_ie = cfg80211_find_ext_ie(WLAN_EID_EXT_HE_OPERATION,
+ 						  ies->data, ies->len);
