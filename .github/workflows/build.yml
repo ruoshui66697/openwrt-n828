@@ -31,10 +31,10 @@ jobs:
             libssl-dev xsltproc rsync wget unzip python2 python3 file \
             curl ca-certificates \
             autoconf automake libtool pkg-config
-      - name: 📦 下载 OpenWrt 19.07.2 源码
+      - name: 📦 下载 OpenWrt 19.07.10 源码
         shell: bash
         run: |
-          git clone --branch v19.07.2 --depth 1 https://git.openwrt.org/openwrt/openwrt.git source
+          git clone --branch v19.07.10 --depth 1 https://git.openwrt.org/openwrt/openwrt.git source
       - name: 🔌 注入设备树 & 配置 & 打补丁 & 修复下载源
         shell: bash
         run: |
@@ -140,17 +140,12 @@ jobs:
           N2NEOF
           chmod +x package/base-files/files/etc/uci-defaults/99-n828-n2n
           
-          # ========== 下载并处理 rt2x00 性能优化补丁 ==========
-          echo "=== 获取 606-rt2x00_no_realign.patch ==="
-          mkdir -p package/kernel/mac80211/patches/
-          # 从官方 commit 获取，并自动切除邮件头保留纯 diff
-          curl -sL "https://github.com/openwrt/openwrt/commit/2683b5b15de6b1fce7e1e6d84694c7cc441f0e49.patch" | sed -n '/^diff --git/,$p' > package/kernel/mac80211/patches/606-rt2x00_no_realign.patch
-          if ! grep -q "diff --git" package/kernel/mac80211/patches/606-rt2x00_no_realign.patch 2>/dev/null; then
-            echo "❌ 补丁下载异常或格式错误"
-            cat package/kernel/mac80211/patches/606-rt2x00_no_realign.patch
-            exit 1
-          fi
-          echo "✅ 补丁已成功就位"
+          # ========== rt2x00 补丁：v19.07.10 不再注入 ==========
+          # 606-rt2x00_no_realign.patch 的改动 2014 年已由上游
+          # cfd9167af14eb ("rt2x00: do not align payload on modern H/W")
+          # 合入主线，backports 4.19.237-1 已含；且原下载内容是
+          # "创建补丁文件"的外层 diff，并未真正改到 rt2x00queue.c。
+          # 保留会给新版 quilt 增加无谓失败点，整段移除。
           # ====================================================
           # 修改默认 LAN IP 为 192.168.10.1
           sed -i 's/192\.168\.1\.1/192.168.10.1/g' package/base-files/files/bin/config_generate
@@ -161,7 +156,7 @@ jobs:
           
           # 修复下载源
           sed -i '1a push @mirrors, "https://sources.openwrt.org";' scripts/download.pl
-          sed -i '1a push @mirrors, "https://downloads.openwrt.org/releases/19.07.2/targets/ramips/rt305x/";' scripts/download.pl
+          sed -i '1a push @mirrors, "https://downloads.openwrt.org/releases/19.07.10/targets/ramips/rt305x/";' scripts/download.pl
           
           cat > .config << 'EOF'
           CONFIG_TARGET_ramips=y
