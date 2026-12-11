@@ -72,6 +72,56 @@
     return false, "2 包全无响应 · 丢包 " .. loss .. "%"
   end
 
+  -- ===== 管理端口 5644：一次拿全「连接模式 / 注册状态 / 时间戳」=====
+  -- n2n 3.0 edge 默认监听 127.0.0.1:5644，读操作免密。
+  -- 三个请求用不同 tag 一次发出，只等一次 1 秒超时；回复按 _tag 分流。
+  -- 全程只读内存状态，不写任何文件；nixio 不可用时整块降级，不拖垮页面。
+  local function mgmt_batch()
+    local ok, res = pcall(function()
+      local nixio = require "nixio"
+      local sock = nixio.socket("inet", "dgram")
+      if not sock then return nil end
+      sock:setopt("socket", "rcvtimeo", 1)
+      local b = { ["e"] = {}, ["s"] = {}, ["t"] = {} }
+      sock:sendto("r e:0 edges", "127.0.0.1", 5644)
+      sock:sendto("r s:0 supernodes", "127.0.0.1", 5644)
+      sock:sendto("r t:0 timestamps", "127.0.0.1", 5644)
+      local left = 3
+      for i = 1, 80 do
+        local rok, d = pcall(function() return sock:recvfrom(2048) end)
+        if not rok or not d then break end
+        d = tostring(d)
+        local tag = d:match('"_tag"%s*:%s*"([^"]+)"')
+        if tag and b[tag] then
+          b[tag][#b[tag] + 1] = d
+          if d:find('"_type":"end"', 1, true) then
+            left = left - 1
+            if left <= 0 then break end
+          end
+        end
+      end
+      sock:close()
+      return b
+    end)
+    if not ok then return nil end
+    return res
+  end
+
+  local function join_rows(t)
+    return table.concat(t or {}, "\n")
+  end
+
+  local function ago(ts)
+    ts = tonumber(ts or "") or 0
+    if ts <= 0 then return "—" end
+    local d = os.time() - ts
+    if d < 0 then d = 0 end
+    if d < 60 then return d .. " 秒前" end
+    if d < 3600 then return math.floor(d / 60) .. " 分钟前" end
+    if d < 86400 then return math.floor(d / 3600) .. " 小时前" end
+    return math.floor(d / 86400) .. " 天前"
+  end
+
   local C, K, L, A = "", "", "", ""
   if type(vals) == "table" then
     C = trim(vals.c)
@@ -146,19 +196,6 @@
          or ifc:match("TX packets:(%d+)") or "0"
   end
 
-  local super_msg = trim(st.super_msg or "")
-  local super_ok = st.super_ok
-  if super_msg == "" then
-    local lg = sh("logread | grep -iE 'edge <<<|supernode not responding|sendto failed' | tail -1")
-    if lg == "" then
-      super_msg, super_ok = "无最近记录", nil
-    elseif lg:find("edge <<<", 1, true) then
-      super_msg, super_ok = "已连上 supernode", true
-    else
-      super_msg, super_ok = "supernode 未响应（注册包未发出）", false
-    end
-  end
-
   local has_r = (sh("grep -q '^[[:space:]]*-r[[:space:]]*$' /etc/n2n/edge.conf && echo yes") == "yes")
   local eq_cnt = sh("grep -c '^[[:space:]]*-[A-Za-z][A-Za-z]*=' /etc/n2n/edge.conf")
   local eq_bad = ((eq_cnt:match("%d+") or "0") ~= "0")
@@ -211,6 +248,68 @@
 
   -- 现场 ping 对端：数据源就是 failover.conf 的 peer，与守护脚本同一个值
   local peer_ok, peer_detail = ping_peer(PE)
+
+  -- ===== 现场读管理端口 5644 =====
+  local B = mgmt_batch()
+  local mgmt_ok = (B ~= nil) and ((#B["e"] + #B["s"] + #B["t"]) > 0)
+
+  -- 连接模式：edges 的 mode 字段，p2p=直连 / pSp=经 supernode 转发
+  -- 优先按 failover.conf 的 peer 匹配 ip4addr；匹配不到就取第一条 mode 行
+  local link_state, link_detail = "unknown", ""
+  if not mgmt_ok then
+    link_detail = "管理端口 5644 无响应（edge 未运行、或被 -t 0 关闭）"
+  else
+    local rows = {}
+    for line in join_rows(B["e"]):gmatch("[^\r\n]+") do
+      local mode = line:match('"mode"%s*:%s*"([^"]+)"')
+      if mode then
+        rows[#rows + 1] = {
+          mode = mode,
+          ip = line:match('"ip4addr"%s*:%s*"([^"]*)"') or ""
+        }
+      end
+    end
+    local hit
+    for _, r in ipairs(rows) do
+      if PE ~= "" and r.ip:find(PE, 1, true) then hit = r; break end
+    end
+    if not hit then hit = rows[1] end
+    if not hit then
+      link_state = "none"
+      link_detail = "尚未学到对端（刚启动 / 对端离线 / 未收到 PEER_INFO）"
+    elseif hit.mode == "p2p" then
+      link_state = "p2p"
+      link_detail = "对端 " .. (hit.ip ~= "" and hit.ip or PE) .. " 已建立直连"
+    else
+      link_state = "psp"
+      link_detail = "对端 " .. (hit.ip ~= "" and hit.ip or PE) .. " 直连未打通，数据经 supernode 转发"
+    end
+  end
+
+  -- 注册状态：supernodes 的 current 字段，2=当前但等应答 / 1=当前已确认 / 0=非当前
+  local reg_state, reg_sn = "unknown", ""
+  if mgmt_ok then
+    local best = 0
+    for line in join_rows(B["s"]):gmatch("[^\r\n]+") do
+      local c = tonumber(line:match('"current"%s*:%s*(%d+)') or "") or 0
+      if c > best then
+        best = c
+        reg_sn = line:match('"sockaddr"%s*:%s*"([^"]*)"') or ""
+      end
+    end
+    if best == 2 then reg_state = "wait"
+    elseif best == 1 then reg_state = "ok"
+    elseif #B["s"] > 0 then reg_state = "none"
+    else reg_state = "unknown" end
+  end
+
+  -- 时间基准：timestamps 的 last_super / last_p2p 是秒级 time_t
+  local last_super_txt, last_p2p_txt = "—", "—"
+  if mgmt_ok then
+    local tr = join_rows(B["t"])
+    last_super_txt = ago(tr:match('"last_super"%s*:%s*(%-?%d+)'))
+    last_p2p_txt  = ago(tr:match('"last_p2p"%s*:%s*(%-?%d+)'))
+  end
 %>
 
 <style type="text/css">
@@ -314,14 +413,37 @@
   </div>
 
   <div class="cbi-value">
-    <label class="cbi-value-title">Supernode 注册</label>
+    <label class="cbi-value-title">连接模式（直连 / 中继）</label>
     <div class="cbi-value-field">
-      <% if super_ok == true then %>
-        <span style="color:#2a7"><%=esc(super_msg)%></span>
+      <% if link_state == "p2p" then %>
+        <span style="color:#2a7">直连（P2P）</span> &#160; <%=esc(link_detail)%>
+      <% elseif link_state == "psp" then %>
+        <span style="color:#c80">中继（经 supernode）</span> &#160; <%=esc(link_detail)%>
       <% else %>
-        <span style="color:#c33"><%=esc(super_msg)%></span>
+        <span style="color:#999"><%=esc(link_detail)%></span>
       <% end %>
     </div>
+  </div>
+
+  <div class="cbi-value">
+    <label class="cbi-value-title">Supernode 注册</label>
+    <div class="cbi-value-field">
+      <% if reg_state == "ok" then %>
+        <span style="color:#2a7">已注册</span>
+      <% elseif reg_state == "wait" then %>
+        <span style="color:#c80">注册中（等待应答）</span>
+      <% elseif reg_state == "none" then %>
+        <span style="color:#c33">未选定 supernode</span>
+      <% else %>
+        <span style="color:#999">无法读取（管理端口 5644 无响应）</span>
+      <% end %>
+      <% if reg_sn ~= "" then %> &#160; <%=esc(reg_sn)%><% end %>
+    </div>
+  </div>
+
+  <div class="cbi-value">
+    <label class="cbi-value-title">最后应答</label>
+    <div class="cbi-value-field">supernode <%=esc(last_super_txt)%> &#160;·&#160; P2P 流量 <%=esc(last_p2p_txt)%></div>
   </div>
 
   <div class="cbi-value">
