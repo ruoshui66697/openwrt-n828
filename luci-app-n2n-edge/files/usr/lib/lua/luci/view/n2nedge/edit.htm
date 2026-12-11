@@ -626,10 +626,10 @@ local cpu_out  = cpu_html()
 
 
 <fieldset class="cbi-section n2n-align">
-  <legend>CPU 实时占用（每 2 秒刷新，仅本块更新）</legend>
+  <legend>CPU 实时占用（每 5 秒刷新，仅本块更新）</legend>
   <div id="cpu-box"><!--CPUBEGIN--><%=cpu_out%><!--CPUEND--></div>
   <div style="color:#888;font-size:11px;line-height:1.6;padding:6px 0 0 1em">
-    首次打开显示「采样中」，下一次刷新出数（两次请求求差，不是开机平均值）。
+    首次打开显示「采样中」，约 5 秒后出数（两次请求求差，不是开机平均值）。
     单核设备直接看百分比；<strong>softirq</strong> 是中断 / 软中断上下文（无线收发、包转发），
     Load Average 统计不到它，测速时重点看这一行。轮询走轻量分支，不会重跑 5644 查询与对端 ping。
   </div>
@@ -657,7 +657,7 @@ local cpu_out  = cpu_html()
       })
       .catch(function () {});
   }
-  setInterval(pull, 2000);
+  setInterval(pull, 5000);
 })();
 </script>
 
