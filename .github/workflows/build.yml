@@ -147,6 +147,19 @@ jobs:
           # "创建补丁文件"的外层 diff，并未真正改到 rt2x00queue.c。
           # 保留会给新版 quilt 增加无谓失败点，整段移除。
           # ====================================================
+          # ---- 注入 mac80211 HE 兼容补丁（本分支专用）----
+          # 上游 002245e "set STA flag DISABLE_HE if HE is not supported"
+          # 从未回移进 linux-4.19.y，backports 4.19.237-1 仍是旧形态：
+          # 11n 硬件 get_he_sta_cap() 返回 NULL 时不提前置 DISABLE_HE，
+          # assoc_success 见 AP 的 HE IE 不成对便打印 "HE AP is missing..."
+          # 并丢弃关联。此补丁让非 HE STA 按 11n 完成关联。
+          # 编号 999 保证在官方 subsys 补丁之后应用；已验证与 365 无冲突。
+          mkdir -p package/kernel/mac80211/patches/subsys
+          cp "$GITHUB_WORKSPACE/patches/mac80211/999-mac80211-set-DISABLE_HE-if-HE-not-supported.patch" \
+             package/kernel/mac80211/patches/subsys/
+          grep -q 'if (!ieee80211_get_he_sta_cap(sband))' \
+             package/kernel/mac80211/patches/subsys/999-*.patch || { echo "❌ HE 补丁注入失败"; exit 1; }
+          echo "✅ HE 兼容补丁已注入"
           # 修改默认 LAN IP 为 192.168.10.1
           sed -i 's/192\.168\.1\.1/192.168.10.1/g' package/base-files/files/bin/config_generate
           
