@@ -48,7 +48,7 @@
 # ========== 需要按实际环境修改的配置项 ==========
 
 # 主 STA 的无线配置段名（对应 /etc/config/wireless 里的 config wifi-iface 名称）
-MAIN_IFACE="wifinet2"
+MAIN_IFACE="wifinet0"
 
 # 主 STA 对应的网络接口名（该 wifi-iface 里 option network 的值）
 MAIN_NET="wwan2"
