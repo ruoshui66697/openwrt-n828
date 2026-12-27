@@ -14,9 +14,17 @@ get_sn_host() {
         [ -n "$l" ] && echo "${l%%:*}"
 }
 
-# 等默认路由就绪 + 节点域名能解析可达；最多 60 秒，超时也放行
+# 等默认路由就绪 + 节点域名能解析可达；超时也放行
+# 开机阶段最多等 60 秒，防 WiFi 未连上就抢着发包；正常运行阶段最多等 6 秒，
+# 避免网页「保存并应用」撞上 uhttpd 的 60 秒 CGI 超时。
+# 判定读 /proc/uptime（内核单调计数），不受无电池设备 NTP 校时跳变影响；
+# 读不到时按开机处理，保守等满 60 秒。
 wait_network_ready() {
-        local host i=0 max=30
+        local host i=0 max=30 up
+        up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null | cut -d'.' -f1)
+        if [ -n "$up" ] && [ "$up" -ge 300 ]; then
+                max=3
+        fi
         host=$(get_sn_host)
         while [ "$i" -lt "$max" ]; do
                 if ip route 2>/dev/null | grep -q '^default '; then
