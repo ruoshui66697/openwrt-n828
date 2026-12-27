@@ -1,12 +1,23 @@
 #!/bin/sh
 # 双 STA 切换页面保存后端。
-# 只写 /etc/config/wifi_failover，绝不改 /etc/config/wireless，绝不改原脚本。
+#   - 写 /etc/config/wifi_failover（enabled / interval / led_off）
+#   - 仅在"启用"且段名不一致时，把 /etc/config/wireless 的前两个 wifi-iface
+#     段名规范为 wifinet0 / wifinet1；只改段名，不动段内任何值。
+#   - 绝不修改 /root/wifi_failover.sh。
 # 输入 /tmp/wifi-failover.form 三行：enabled / interval / led_off
 
 FORM=/tmp/wifi-failover.form
 RESULT=/tmp/wifi-failover.result
 RC=/tmp/wifi-failover.rc
 INIT=/etc/init.d/wifi_failover
+
+WL=/etc/config/wireless
+WL_BAK=/tmp/wifi-failover.wireless.bak
+IFLIST=/tmp/wifi-failover.ifaces
+REST=/tmp/wifi-failover.rest
+
+NORM_MSG=""
+EXTRA_MSG=""
 
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -22,6 +33,109 @@ ok() {
     printf '%s\n' "$1"
     printf '0\n' > "$RC" 2>/dev/null
     exit 0
+}
+
+# 按配置文件出现顺序列出所有 wifi-iface 段名
+wf_ifaces() {
+    uci -q show wireless 2>/dev/null |
+        sed -n 's/^wireless\.\([^=]*\)=wifi-iface$/\1/p'
+}
+
+# 判断某个段名当前是否为 wifi-iface 段（含 uci 暂存区里的改动）
+wf_has_section() {
+    [ "$(uci -q get "wireless.$1" 2>/dev/null)" = "wifi-iface" ]
+}
+
+# ==================================================================
+# 段名规范化
+#   返回：0=无需改或已改好  1=段数不足  2=目标名被多余段占用  3=失败已还原
+#
+#   顺序：判要不要改 -> 占用检查 -> 全部腾空到中间名 -> 落到目标名
+#         -> 暂存区校验 -> 一次 commit -> wifi reload -> 才允许写 enabled=1
+#   四次 rename 全部先留在 uci 暂存区（/tmp/.uci），commit 之前磁盘上的
+#   /etc/config/wireless 完全没动，不存在"落盘出半截状态"的中间态。
+# ==================================================================
+normalize_ifaces() {
+    local a b v t0 t1 n
+
+    wf_ifaces > "$IFLIST" || return 3
+    n=$(wc -l < "$IFLIST" | tr -d ' ')
+    [ "$n" -ge 2 ] || return 1
+
+    a=$(sed -n '1p' "$IFLIST")
+    b=$(sed -n '2p' "$IFLIST")
+
+    # 第 0 步：恰好是 wifinet0 / wifinet1，整块跳过，不 rename、不 reload
+    if [ "$a" = "wifinet0" ] && [ "$b" = "wifinet1" ]; then
+        if [ "$n" -gt 2 ]; then
+            EXTRA_MSG="（检测到 $n 个段，按前两个使用，其余段请到 网络→无线 禁用）"
+        fi
+        return 0
+    fi
+
+    # 第 1 步：目标名不能被前两段之外的段占着，真占了就不硬来
+    sed -n '3,$p' "$IFLIST" > "$REST"
+    while IFS= read -r v; do
+        case "$v" in
+            wifinet0|wifinet1) return 2 ;;
+        esac
+    done < "$REST"
+
+    # 中间名：下划线前缀，不会与 LuCI 生成的 wifinet<数字> 撞，
+    # 也不会被原脚本（只认 wifinet0 / wifinet1）碰到。
+    t0="__wf_tmp_0"
+    t1="__wf_tmp_1"
+    if wf_has_section "$t0" || wf_has_section "$t1"; then
+        t0="__wf_tmp_$$_0"
+        t1="__wf_tmp_$$_1"
+    fi
+
+    # 备份：只有 commit 之后、wifi reload 失败时才会用到它
+    cp "$WL" "$WL_BAK" 2>/dev/null || return 3
+
+    # 第 2~3 步：先把两段原名全部腾空，再无冲突地落到目标名
+    uci -q batch <<EOF
+rename wireless.${a}=${t0}
+rename wireless.${b}=${t1}
+rename wireless.${t0}=wifinet0
+rename wireless.${t1}=wifinet1
+EOF
+    if [ $? -ne 0 ]; then
+        uci -q revert wireless
+        return 3
+    fi
+
+    # 提交前在暂存区校验；失败只 revert，磁盘文件从未被写
+    if ! wf_has_section wifinet0 || ! wf_has_section wifinet1; then
+        uci -q revert wireless
+        return 3
+    fi
+
+    # 第 4 步：一次性提交
+    if ! uci -q commit wireless; then
+        uci -q revert wireless
+        cp "$WL_BAK" "$WL" 2>/dev/null
+        return 3
+    fi
+
+    # 第 5 步：重载无线让新段名生效；失败则恢复备份并再重载一次
+    if ! wifi reload >/dev/null 2>&1; then
+        cp "$WL_BAK" "$WL" 2>/dev/null
+        wifi reload >/dev/null 2>&1
+        return 3
+    fi
+
+    if [ "$a" = "wifinet0" ]; then
+        NORM_MSG="，段名已规范：${b} → wifinet1（备），主段 ${a} 保持不变"
+    elif [ "$b" = "wifinet1" ]; then
+        NORM_MSG="，段名已规范：${a} → wifinet0（主），备段 ${b} 保持不变"
+    else
+        NORM_MSG="，段名已规范：${a} → wifinet0（主），${b} → wifinet1（备）"
+    fi
+    if [ "$n" -gt 2 ]; then
+        EXTRA_MSG="（检测到 $n 个段，按前两个规范化，其余段请到 网络→无线 禁用）"
+    fi
+    return 0
 }
 
 [ -s "$FORM" ] || fail "ERROR: 没有表单数据"
@@ -45,6 +159,25 @@ esac
 [ "$IV" -ge 120 ] || IV=120
 [ "$IV" -le 600 ] || IV=600
 
+# 第 6 步之前：先规范化段名，失败一律不写 enabled=1、不重启服务
+if [ "$EN" = "1" ]; then
+    normalize_ifaces
+    case $? in
+        1)
+            rm -f "$FORM"
+            fail "ERROR: 可用 wifi-iface 段不足两个，未启用双STA切换。请先到「网络 → 无线」配置两个 STA。"
+            ;;
+        2)
+            rm -f "$FORM"
+            fail "ERROR: wifinet0 / wifinet1 被前两个之外的 wifi-iface 段占用，未做任何修改、未启用。请先到「网络 → 无线」处理多余段。"
+            ;;
+        3)
+            rm -f "$FORM"
+            fail "ERROR: 段名规范化失败，已还原 /etc/config/wireless，未启用双STA切换。"
+            ;;
+    esac
+fi
+
 uci -q batch <<EOF >/dev/null 2>&1
 set wifi_failover.main=wifi_failover
 set wifi_failover.main.enabled=$EN
@@ -55,7 +188,7 @@ EOF
 
 [ -s /etc/config/wifi_failover ] || fail "ERROR: 写入 /etc/config/wifi_failover 失败"
 
-rm -f "$FORM"
+rm -f "$FORM" "$IFLIST" "$REST"
 
 # 服务始终开机自启：它自己读 enabled / led_off 决定起哪几个实例
 "$INIT" enable  >/dev/null 2>&1
@@ -65,4 +198,4 @@ EN_S=停用
 LO_S=停用
 [ "$EN" = "1" ] && EN_S=启用
 [ "$LO" = "1" ] && LO_S=启用
-ok "保存成功：配置已写入，服务已重启（双STA切换=$EN_S，信号LED定时关闭=$LO_S，检测周期=${IV}秒）"
+ok "保存成功：配置已写入，服务已重启（双STA切换=$EN_S，信号LED定时关闭=$LO_S，检测周期=${IV}秒）${NORM_MSG}${EXTRA_MSG}"
