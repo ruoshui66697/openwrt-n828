@@ -13,7 +13,7 @@
 <h2 name="content">双STA切换</h2>
 <div class="cbi-map-descr">
 本页用于双 STA 主备自动故障转移：常驻服务按设定的检测周期调用原有脚本，检测当前 WiFi 链路，不通时在两个无线配置段之间双向切换。<br>
-主备段名、对应网络接口、射频、探测目标与防误判参数均沿用原脚本内的固定值，本页不修改脚本。启用时若段名与固定值不一致，会按下方列表顺序把两个段名规范为 wifinet0 / wifinet1，只改段名、不动段内其它配置，期间无线会短暂重连。
+主备段名、对应网络接口、射频、探测目标与防误判参数均沿用原脚本内的固定值，本页不修改脚本。启用时若段名与固定值不一致，会按下方列表顺序把两个段名规范为 wifinet0 / wifinet1，只改段名、不动段内其它配置，期间无线会短暂重连。<br>服务运行时每轮也会做同样检查：段数够但名字不齐时会自动规范，无需再手动点保存；段数不足则暂停调用原脚本。
 </div>
 
 <div class="wf-box">
@@ -33,7 +33,7 @@
 </ul>
 <% end %>
 <% if n_ifaces >= 2 and not hardcoded_ok then %>
-<div class="wf-tip wf-warn">当前段名与原脚本固定的 wifinet0 / wifinet1 不一致。启用本功能时会自动把这两个段名规范为 wifinet0 / wifinet1：按上方列表顺序，第 1 个 → wifinet0（主），第 2 个 → wifinet1（备）；只改段名，段内其它配置不变。</div>
+<div class="wf-tip wf-warn">当前段名与原脚本固定的 wifinet0 / wifinet1 不一致。启用本功能时（以及服务运行时每轮检查）会自动把这两个段名规范为 wifinet0 / wifinet1：按上方列表顺序，第 1 个 → wifinet0（主），第 2 个 → wifinet1（备）；只改段名，段内其它配置不变。</div>
 <% elseif n_ifaces >= 2 then %>
 <div class="wf-tip">段名与原脚本固定的 wifinet0 / wifinet1 一致，可直接启用，不会改动无线配置。</div>
 <% end %>
@@ -42,12 +42,29 @@
 <% end %>
 </div>
 
+<div class="wf-box">
+<div><strong>当前状态</strong>（只读，来自 /tmp/wifi_failover.state）</div>
+<% if st_stale then %>
+<div class="wf-tip wf-warn">服务本轮暂停：可用段不足两个，或段名待自动规范（服务每轮会自动把前两个改回 wifinet0 / wifinet1）。以下为上次检测记录，不代表当前实时状态。</div>
+<% end %>
+<% if not st_exists then %>
+<div class="wf-tip">尚无检测记录（状态文件未生成），启用后每 <%=interval%> 秒产生一次。</div>
+<% else %>
+<div class="wf-tip">当前 WiFi 节点：<%=st_active%><%=st_role%>　|　双STA切换：<%=enabled_disp%></div>
+<div class="wf-tip">上次检测不通累计（失败计数）：<%=st_fail%> / 3　|　<%=st_eta%></div>
+<% if st_cooldown ~= "" then %>
+<div class="wf-tip"><%=st_cooldown%></div>
+<% end %>
+<% end %>
+<div class="wf-tip">页面打开时的快照，刷新页面更新；状态由原脚本每轮写入，本页不探测网络。时间相关显示以设备时钟为准。</div>
+</div>
+
 <form method="post" action="">
 <div class="wf-box">
 <div class="wf-row">
 <label class="wf-label"><input type="checkbox" name="enabled" value="1" <%=enabled == "1" and "checked=\"checked\"" or ""%> <%=can_enable and "" or "disabled=\"disabled\""%>/> 启用双STA切换</label>
 </div>
-<div class="wf-tip">勾选后由常驻服务循环调用原脚本；不勾选则服务只保留 LED 计时，不做任何切换。<br>可用段名不足两个时此项不可勾选。启用且段名不一致时，会先把段名规范为 wifinet0 / wifinet1 再启动服务，保存会慢几秒。</div>
+<div class="wf-tip">勾选后由常驻服务循环调用原脚本；不勾选则服务只保留 LED 计时，不做任何切换。<br>可用段名不足两个时此项不可勾选。启用且段名不一致时，会先把段名规范为 wifinet0 / wifinet1 再启动服务，保存会慢几秒；运行中发现名字不齐也会自动改回。</div>
 
 <div class="wf-row">
 <span class="wf-label">检测周期（秒）</span>
