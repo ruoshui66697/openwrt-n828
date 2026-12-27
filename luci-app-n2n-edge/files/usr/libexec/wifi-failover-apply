@@ -1,0 +1,68 @@
+#!/bin/sh
+# 双 STA 切换页面保存后端。
+# 只写 /etc/config/wifi_failover，绝不改 /etc/config/wireless，绝不改原脚本。
+# 输入 /tmp/wifi-failover.form 三行：enabled / interval / led_off
+
+FORM=/tmp/wifi-failover.form
+RESULT=/tmp/wifi-failover.result
+RC=/tmp/wifi-failover.rc
+INIT=/etc/init.d/wifi_failover
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+fail() {
+    printf '%s\n' "$1" > "$RESULT" 2>/dev/null
+    printf '%s\n' "$1" >&2
+    printf '1\n' > "$RC" 2>/dev/null
+    exit 1
+}
+
+ok() {
+    printf '%s\n' "$1" > "$RESULT" 2>/dev/null
+    printf '%s\n' "$1"
+    printf '0\n' > "$RC" 2>/dev/null
+    exit 0
+}
+
+[ -s "$FORM" ] || fail "ERROR: 没有表单数据"
+
+{
+    IFS= read -r EN
+    IFS= read -r IV
+    IFS= read -r LO
+} < "$FORM"
+
+EN=$(printf '%s' "${EN:-0}"   | tr -d '\r\n')
+IV=$(printf '%s' "${IV:-180}" | tr -d '\r\n')
+LO=$(printf '%s' "${LO:-0}"   | tr -d '\r\n')
+
+[ "$EN" = "1" ] || EN=0
+[ "$LO" = "1" ] || LO=0
+
+case "$IV" in
+    ''|*[!0-9]*) IV=180 ;;
+esac
+[ "$IV" -ge 120 ] || IV=120
+[ "$IV" -le 600 ] || IV=600
+
+uci -q batch <<EOF >/dev/null 2>&1
+set wifi_failover.main=wifi_failover
+set wifi_failover.main.enabled=$EN
+set wifi_failover.main.interval=$IV
+set wifi_failover.main.led_off=$LO
+commit wifi_failover
+EOF
+
+[ -s /etc/config/wifi_failover ] || fail "ERROR: 写入 /etc/config/wifi_failover 失败"
+
+rm -f "$FORM"
+
+# 服务始终开机自启：它自己读 enabled / led_off 决定起哪几个实例
+"$INIT" enable  >/dev/null 2>&1
+"$INIT" restart >/dev/null 2>&1
+
+EN_S=停用
+LO_S=停用
+[ "$EN" = "1" ] && EN_S=启用
+[ "$LO" = "1" ] && LO_S=启用
+ok "保存成功：配置已写入，服务已重启（双STA切换=$EN_S，信号LED定时关闭=$LO_S，检测周期=${IV}秒）"
