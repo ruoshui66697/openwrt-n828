@@ -1,0 +1,8 @@
+# 双 STA 切换 + 信号 LED 定时关闭；由「服务 → 双STA切换」页面维护
+# enabled  : 是否启用双 STA 切换（服务循环调用 /root/wifi_failover.sh）
+# interval : 检测周期（秒），默认 180，页面建议 120~600
+# led_off  : 开机 1800 秒后关闭三个蓝色信号指示灯
+config wifi_failover 'main'
+	option enabled '0'
+	option interval '180'
+	option led_off '0'
