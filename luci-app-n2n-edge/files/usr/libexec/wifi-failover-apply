@@ -1,20 +1,28 @@
 #!/bin/sh
-# 双 STA 切换页面保存后端。
-#   - 写 /etc/config/wifi_failover（enabled / interval / led_off）
-#   - 仅在"启用"且段名不一致时，把 /etc/config/wireless 的前两个 wifi-iface
+# 双 STA 切换页面保存后端 + 常驻循环 / 段名自动规范化。
+#   - 保存模式（默认）：写 /etc/config/wifi_failover（enabled / interval / led_off）
+#     仅在"启用"且段名不一致时，把 /etc/config/wireless 的前两个 wifi-iface
 #     段名规范为 wifinet0 / wifinet1；只改段名，不动段内任何值。
-#   - 绝不修改 /root/wifi_failover.sh。
-# 输入 /tmp/wifi-failover.form 三行：enabled / interval / led_off
+#   - --normalize-only：只做段名规范化，不写配置、不重启服务。供常驻循环调用，
+#     也供页面保存复用同一段逻辑，规范化实现全程只有这一份。
+#   - --loop <周期>：常驻循环。每轮先读段名，≥2 个且恰好 wifinet0/wifinet1 才
+#     调用原脚本；名字不齐就调 --normalize-only 自动改齐，本轮不跑脚本。
+#   - 绝不修改 /root/wifi_failover.sh；绝不 restart 自身服务。
+# 输入（保存模式）：/tmp/wifi-failover.form 三行：enabled / interval / led_off
 
 FORM=/tmp/wifi-failover.form
 RESULT=/tmp/wifi-failover.result
 RC=/tmp/wifi-failover.rc
 INIT=/etc/init.d/wifi_failover
+SELF=/usr/libexec/wifi-failover-apply
+SCRIPT=/root/wifi_failover.sh
 
 WL=/etc/config/wireless
 WL_BAK=/tmp/wifi-failover.wireless.bak
 IFLIST=/tmp/wifi-failover.ifaces
 REST=/tmp/wifi-failover.rest
+GUARD=/tmp/wifi-failover.guard
+LOCKD=/tmp/wifi-failover.lock
 
 NORM_MSG=""
 EXTRA_MSG=""
@@ -33,6 +41,42 @@ ok() {
     printf '%s\n' "$1"
     printf '0\n' > "$RC" 2>/dev/null
     exit 0
+}
+
+# ==================================================================
+# 并发锁：页面保存与常驻循环可能同时想规范化段名，两边必须排队。
+#   用 mkdir 做原子锁（纯 shell，不依赖 flock 是否编进 busybox）；
+#   锁内时间戳取 /proc/uptime（内核单调计数），不受无电池设备 NTP 跳变影响；
+#   超过 120 秒视为陈旧锁自动清理，避免异常退出把锁留在 /tmp。
+# ==================================================================
+lock_cleanup() {
+    local t now
+    [ -f "$LOCKD/ts" ] || return 0
+    t=$(cat "$LOCKD/ts" 2>/dev/null)
+    now=$(cut -d' ' -f1 /proc/uptime 2>/dev/null | cut -d'.' -f1)
+    case "$t" in ''|*[!0-9]*) return 0 ;; esac
+    [ -n "$now" ] || return 0
+    [ $((now - t)) -gt 120 ] && rm -rf "$LOCKD"
+    return 0
+}
+
+acquire_lock() {
+    local i=0
+    while [ "$i" -lt 12 ]; do
+        if mkdir "$LOCKD" 2>/dev/null; then
+            cut -d' ' -f1 /proc/uptime 2>/dev/null | cut -d'.' -f1 > "$LOCKD/ts"
+            printf '%s\n' "$$" > "$LOCKD/pid"
+            return 0
+        fi
+        lock_cleanup
+        sleep 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
+release_lock() {
+    rm -rf "$LOCKD"
 }
 
 # 按配置文件出现顺序列出所有 wifi-iface 段名
@@ -138,6 +182,59 @@ EOF
     return 0
 }
 
+# ==================================================================
+# 模式一：只规范化段名（常驻循环调用）
+#   返回码沿用 normalize_ifaces：0 成功/无需改 1 段数不足 2 目标名被占 3 失败已还原
+#   不写 RESULT / RC，不污染页面结果框；不写配置、不重启服务。
+# ==================================================================
+if [ "$1" = "--normalize-only" ]; then
+    acquire_lock || exit 3
+    trap 'release_lock' 0 1 2 15
+    normalize_ifaces
+    r=$?
+    rm -f "$IFLIST" "$REST"
+    release_lock
+    trap - 0 1 2 15
+    exit "$r"
+fi
+
+# ==================================================================
+# 模式二：常驻循环（由 procd 托管，周期由 init 传入）
+#   每轮：读段名 -> 判断段数与名字
+#     0/1 个        : 什么都不做，不调用原脚本（维持原有的跳过兜底）
+#     ≥2 且名字齐   : 调用原脚本一次
+#     ≥2 但名字不齐 : 调 --normalize-only 自动改齐；本轮不跑脚本，
+#                     让 wifi reload 后的链路先稳一轮，下一轮再开始检测
+#   全程不 restart 服务、不改 /etc/config/wifi_failover、不改原脚本。
+# ==================================================================
+if [ "$1" = "--loop" ]; then
+    iv="$2"
+    case "$iv" in
+        ''|*[!0-9]*) iv=$(uci -q get wifi_failover.main.interval 2>/dev/null) ;;
+    esac
+    case "$iv" in
+        ''|*[!0-9]*) iv=180 ;;
+    esac
+    [ "$iv" -ge 30 ]   || iv=30
+    [ "$iv" -le 3600 ] || iv=3600
+
+    while true; do
+        wf_ifaces > "$GUARD" 2>/dev/null
+        n=$(wc -l < "$GUARD" 2>/dev/null | tr -d ' ')
+        [ -n "$n" ] || n=0
+        if [ "$n" -ge 2 ]; then
+            a=$(sed -n '1p' "$GUARD")
+            b=$(sed -n '2p' "$GUARD")
+            if [ "$a" = "wifinet0" ] && [ "$b" = "wifinet1" ]; then
+                "$SCRIPT" >/dev/null 2>&1
+            else
+                "$SELF" --normalize-only >/dev/null 2>&1
+            fi
+        fi
+        sleep "$iv"
+    done
+fi
+
 [ -s "$FORM" ] || fail "ERROR: 没有表单数据"
 
 {
@@ -161,8 +258,16 @@ esac
 
 # 第 6 步之前：先规范化段名，失败一律不写 enabled=1、不重启服务
 if [ "$EN" = "1" ]; then
+    acquire_lock || {
+        rm -f "$FORM"
+        fail "ERROR: 另一项段名规范操作正在进行，请稍后重试。"
+    }
+    trap 'release_lock' 0 1 2 15
     normalize_ifaces
-    case $? in
+    r=$?
+    release_lock
+    trap - 0 1 2 15
+    case $r in
         1)
             rm -f "$FORM"
             fail "ERROR: 可用 wifi-iface 段不足两个，未启用双STA切换。请先到「网络 → 无线」配置两个 STA。"
