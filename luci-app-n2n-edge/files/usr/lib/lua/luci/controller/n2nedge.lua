@@ -19,12 +19,15 @@ local WF_FORM   = "/tmp/wifi-failover.form"
 local WF_RESULT = "/tmp/wifi-failover.result"
 local WF_RC     = "/tmp/wifi-failover.rc"
 local WF_APPLY  = "/usr/libexec/wifi-failover-apply"
+local WF_STATE  = "/tmp/wifi_failover.state"
 
 function index()
     -- 上级菜单从「网络」改回「服务」；菜单文字保持 N2N 客户端
     entry({"admin", "services", "n2nedge"}, call("action_edit"), _("N2N 客户端"), 90)
     -- 双 STA 切换：服务菜单下同级独立项，与 N2N 并排
     entry({"admin", "services", "wififailover"}, call("action_wififailover"), _("双STA切换"), 91)
+    -- 只读状态接口（无标题 => 不出现在菜单），供页面按检测节拍局部刷新状态区
+    entry({"admin", "services", "wififailover_status"}, call("action_wififailover_status"), nil)
 end
 
 local function trim(s)
@@ -242,32 +245,230 @@ end
 -- 双 STA 切换页面
 --   * 只读遍历 /etc/config/wireless 的 wifi-iface 段名，绝不写 wireless
 --   * 0 / 1 个段时启用框置灰；2 个及以上才允许启用
---   * 段名与脚本内固定值 wifinet0 / wifinet1 不一致时给黄字提醒
+--   * 段名与脚本内固定值 wifinet0 / wifinet1 不一致时给红字提醒
 --   * 保存：写 3 行表单交给 wifi-failover-apply，再回显结果
+--   * 状态区：只读 /tmp/wifi_failover.state + 配置 + 实时段名，
+--             显示「脚本现在是否真的在按周期跑」，并按状态文件节拍局部刷新
 -- ==================================================================
-function action_wififailover()
-    local http = require "luci.http"
-    local tpl  = require "luci.template"
-    local disp = require "luci.dispatcher"
-    local uci  = require "luci.model.uci"
 
+-- ---------- 共用快照：页面首屏与状态接口都走这里，避免两处各读一次 ----------
+local function wf_snapshot()
+    local uci = require "luci.model.uci"
     local cur = uci.cursor()
 
-    local ifaces = {}
-    cur:foreach("wireless", "wifi-iface", function(s)
-        ifaces[#ifaces + 1] = s[".name"]
-    end)
-    local has0, has1 = false, false
-    for _, v in ipairs(ifaces) do
-        if v == "wifinet0" then has0 = true end
-        if v == "wifinet1" then has1 = true end
-    end
-
-    local function wf_get(k, d)
+    local function cfg(k, d)
         local v = cur:get("wifi_failover", "main", k)
         if v == nil or v == "" then return d end
         return tostring(v)
     end
+
+    local enabled  = cfg("enabled", "0")
+    local interval = cfg("interval", "180")
+    local led_off  = cfg("led_off", "0")
+
+    local iv = tonumber(interval) or 180
+    if iv < 30 then iv = 30 end
+    if iv > 3600 then iv = 3600 end
+
+    -- 段名清单（按 /etc/config/wireless 出现顺序，与循环里的判定顺序一致）
+    local ifaces = {}
+    cur:foreach("wireless", "wifi-iface", function(s)
+        ifaces[#ifaces + 1] = s[".name"]
+    end)
+    local n = #ifaces
+    local can_enable = (n >= 2)
+    -- 与 apply --loop 完全同口径：必须「第 1 个是 wifinet0 且第 2 个是 wifinet1」
+    local hardcoded_ok = (ifaces[1] == "wifinet0" and ifaces[2] == "wifinet1")
+
+    -- 有效运行状态：脚本是不是真的每 iv 秒被调用一次
+    --   on      已启用：开关勾了、段数够、名字齐
+    --   pending 下轮启用：开关勾了、段数够、名字不齐，本轮自动规范并跳过，下一轮恢复
+    --   off     未启用：开关没勾，或段数不足（循环每轮跳过）
+    local run_state, run_label, run_cls, run_reason
+    if enabled ~= "1" then
+        run_state  = "off"
+        run_reason = "未勾选启用双STA切换"
+        run_label  = "未启用（" .. run_reason .. "）"
+        run_cls    = ""
+    elseif not can_enable then
+        run_state  = "off"
+        run_reason = "可用 wifi-iface 段不足两个，循环每轮跳过"
+        run_label  = "未启用（" .. run_reason .. "）"
+        run_cls    = ""
+    elseif not hardcoded_ok then
+        run_state  = "pending"
+        run_reason = "正在自动规范段名，本轮跳过，下一轮恢复检测"
+        run_label  = string.format("下轮启用（正在规范段名，本轮暂停；下一轮起每 %d 秒检测一次）", iv)
+        run_cls    = "wf-warn"
+    else
+        run_state  = "on"
+        run_reason = ""
+        run_label  = string.format("已启用（每 %d 秒检测一次脚本）", iv)
+        run_cls    = "wf-ok"
+    end
+
+    -- 状态文件：原脚本每轮结尾无条件重写，页面只读，不探网
+    local st, st_exists = {}, false
+    local sf = io.open(WF_STATE, "r")
+    if sf then
+        for line in sf:lines() do
+            local k, v = line:match('^([%w_]+)%s*=%s*"?([^"]*)"?%s*$')
+            if k and v then st[k] = v; st_exists = true end
+        end
+        sf:close()
+    end
+
+    local st_active = st.ACTIVE_IFACE
+    local st_role = ""
+    if st_active == "wifinet0" then st_role = "（主）"
+    elseif st_active == "wifinet1" then st_role = "（备）"
+    elseif st_active and st_active ~= "" then st_role = "（非固定段名）" end
+    if not st_active or st_active == "" then st_active = "wifinet0（脚本默认值）" end
+
+    local st_fail = tonumber(st.FAIL_COUNT) or 0
+    if st_fail < 0 then st_fail = 0 end
+    if st_fail > 3 then st_fail = 3 end
+
+    local st_eta
+    if st_fail <= 0 then
+        st_eta = "上次检测通过，计数已清零，不计切换倒计时"
+    else
+        local left = 3 - st_fail
+        if left < 1 then left = 1 end
+        st_eta = string.format("还差 %d 次不通才触发切换，约 %d~%d 分钟（每 %d 秒一轮）",
+            left, math.floor((left - 1) * iv / 60), math.floor(left * iv / 60), iv)
+    end
+
+    -- 冷却期用墙钟算：设备无电池、首次联网 NTP 前跳时该行会显示"已过"，仅影响显示
+    local st_cooldown = ""
+    local ls = tonumber(st.LAST_SWITCH) or 0
+    if ls > 0 then
+        local cd = 600 - (os.time() - ls)
+        if cd > 0 then
+            st_cooldown = string.format("切换冷却中：约 %d 分钟后才重新开始累计失败（时间以设备时钟为准）",
+                math.floor(cd / 60) + 1)
+        end
+    end
+
+    -- 脚本本轮没在跑时，状态文件是上次记录，必须标陈旧
+    local st_stale = (run_state ~= "on") and st_exists
+    local wf_stale_msg
+    if run_state == "pending" then
+        wf_stale_msg = "下轮启用：服务本轮正在自动规范段名并跳过检测，下一轮恢复；以下为上次检测记录。"
+    else
+        wf_stale_msg = "服务本轮未调用脚本（" .. (run_reason ~= "" and run_reason or "未启用") .. "）；以下为上次检测记录，不代表当前实时状态。"
+    end
+
+    -- 段名区文案（首屏由模板渲染，之后由状态接口刷新同一批字段）
+    local wf_summary, wf_summary_cls
+    if n == 0 then
+        wf_summary = "未检测到任何 wifi-iface 段。请先到「网络 → 无线」配置两个 STA 后再回来启用，启用框已禁用。"
+        wf_summary_cls = "wf-tip wf-warn"
+    elseif n == 1 then
+        wf_summary = "仅检测到 1 个 wifi-iface 段，不足两个，无法做双向主备切换，启用框已禁用。请先到「网络 → 无线」补齐第二个 STA。"
+        wf_summary_cls = "wf-tip wf-warn"
+    else
+        wf_summary = string.format("检测到 %d 个 wifi-iface 段，可以启用双 STA 切换。", n)
+        wf_summary_cls = "wf-tip wf-ok"
+    end
+
+    local wf_namehint = ""
+    if n >= 2 and not hardcoded_ok then
+        wf_namehint = "当前段名与原脚本固定的 wifinet0 / wifinet1 不一致。启用本功能时（以及服务运行时每轮检查）会自动把这两个段名规范为 wifinet0 / wifinet1：按上方列表顺序，第 1 个 → wifinet0（主），第 2 个 → wifinet1（备）；只改段名，段内其它配置不变。"
+    elseif n >= 2 then
+        wf_namehint = "段名与原脚本固定的 wifinet0 / wifinet1 一致，可直接启用，不会改动无线配置。"
+    end
+
+    -- ---------- 刷新节拍：贴着状态文件的修改时间，不做持续轮询 ----------
+    -- nixio 是 LuCI 自带依赖；读不到则用 0 兜底，按一个周期慢排
+    local mtime = 0
+    local ok_nix, nixio = pcall(require, "nixio")
+    if ok_nix and nixio and nixio.fs and nixio.fs.stat then
+        local fs = nixio.fs.stat(WF_STATE)
+        if fs and fs.mtime then mtime = math.floor(tonumber(fs.mtime) or 0) end
+    end
+    local now = os.time()
+    local elapsed = now - mtime
+    local next_in = iv
+    if mtime > 0 and elapsed >= 0 and elapsed <= 2 * iv then
+        local wait = (mtime + iv + 4) - now   -- 比脚本写完晚 4 秒
+        if wait >= 3 and wait <= iv + 10 then next_in = wait end
+        -- 错过窗口（脚本本轮没跑 / 段数不足 / 时间跳跃）一律按整周期慢排，不发密请求
+    end
+    if next_in < 2 then next_in = 2 end
+    if next_in > 3600 + 10 then next_in = iv end
+
+    return {
+        ifaces        = ifaces,
+        n_ifaces      = n,
+        can_enable    = can_enable,
+        hardcoded_ok  = hardcoded_ok,
+        enabled       = enabled,
+        interval      = tostring(interval),
+        iv            = iv,
+        led_off       = led_off,
+        run_state     = run_state,
+        run_label     = run_label,
+        run_cls       = run_cls,
+        run_reason    = run_reason,
+        st_exists     = st_exists,
+        st_active     = st_active,
+        st_role       = st_role,
+        st_fail       = tostring(st_fail),
+        st_eta        = st_eta,
+        st_cooldown   = st_cooldown,
+        st_stale      = st_stale,
+        wf_stale_msg  = wf_stale_msg,
+        wf_summary    = wf_summary,
+        wf_summary_cls= wf_summary_cls,
+        wf_namehint   = wf_namehint,
+        state_mtime   = mtime,
+        next_in       = next_in,
+    }
+end
+
+-- ---------- 只读状态接口：返回 JSON，页面据此局部刷新 ----------
+local function jesc(s)
+    return (tostring(s or ""):gsub("\\", "\\\\"):gsub('"', '\\"')
+            :gsub("\n", "\\n"):gsub("\r", "\\r"):gsub("\t", "\\t"))
+end
+
+local function wf_json(S)
+    local a = {}
+    local function kv(k, v)
+        local t = type(v)
+        if t == "boolean" then
+            a[#a + 1] = '"' .. k .. '":' .. (v and "true" or "false")
+        elseif t == "number" then
+            a[#a + 1] = '"' .. k .. '":' .. tostring(v)
+        else
+            a[#a + 1] = '"' .. k .. '":"' .. jesc(v) .. '"'
+        end
+    end
+    for _, k in ipairs({ "n_ifaces", "can_enable", "hardcoded_ok", "enabled",
+                         "interval", "iv", "led_off", "run_state", "run_label",
+                         "run_cls", "run_reason", "st_exists", "st_active",
+                         "st_role", "st_fail", "st_eta", "st_cooldown", "st_stale", "wf_stale_msg",
+                         "wf_summary", "wf_summary_cls", "wf_namehint",
+                         "state_mtime", "next_in" }) do
+        kv(k, S[k])
+    end
+    local list = {}
+    for _, v in ipairs(S.ifaces) do list[#list + 1] = '"' .. jesc(v) .. '"' end
+    a[#a + 1] = '"ifaces":[' .. table.concat(list, ",") .. ']'
+    return "{" .. table.concat(a, ",") .. "}"
+end
+
+function action_wififailover_status()
+    local http = require "luci.http"
+    http.prepare_content("application/json")
+    http.write(wf_json(wf_snapshot()))
+end
+
+function action_wififailover()
+    local http = require "luci.http"
+    local tpl  = require "luci.template"
+    local disp = require "luci.dispatcher"
 
     if http.formvalue("save") then
         local en = (http.formvalue("enabled") == "1") and "1" or "0"
@@ -306,81 +507,15 @@ function action_wififailover()
         return
     end
 
-    -- ---- 当前状态（只读 /tmp/wifi_failover.state；估算版，不做精确倒计时）----
-    -- 状态文件四行 shell 赋值：ACTIVE_IFACE / ACTIVE_NET / LAST_SWITCH / FAIL_COUNT
-    -- 页面不在本处探网，FAIL_COUNT>0 只表示"上次检测不通"的间接信号。
-    local st, st_exists = {}, false
-    local sf = io.open("/tmp/wifi_failover.state", "r")
-    if sf then
-        for line in sf:lines() do
-            local k, v = line:match('^([%w_]+)%s*=%s*"?([^"]*)"?%s*$')
-            if k and v then st[k] = v; st_exists = true end
-        end
-        sf:close()
-    end
-
-    local iv = tonumber(interval) or 180
-    if iv < 30 then iv = 30 end
-    if iv > 3600 then iv = 3600 end
-
-    local st_active = st.ACTIVE_IFACE
-    local st_role = ""
-    if st_active == "wifinet0" then st_role = "（主）"
-    elseif st_active == "wifinet1" then st_role = "（备）"
-    elseif st_active and st_active ~= "" then st_role = "（非固定段名）" end
-    if not st_active or st_active == "" then st_active = "wifinet0（脚本默认值）" end
-
-    local st_fail = tonumber(st.FAIL_COUNT) or 0
-    if st_fail < 0 then st_fail = 0 end
-    if st_fail > 3 then st_fail = 3 end
-
-    local st_eta
-    if st_fail <= 0 then
-        st_eta = "上次检测通过，计数已清零，不计切换倒计时"
-    else
-        local left = 3 - st_fail
-        if left < 1 then left = 1 end
-        st_eta = string.format("还差 %d 次不通才触发切换，约 %d~%d 分钟（每 %d 秒一轮）",
-            left, math.floor((left - 1) * iv / 60), math.floor(left * iv / 60), iv)
-    end
-
-    -- 冷却期用墙钟算：设备无电池、首次联网 NTP 前跳时该行会显示"已过"，仅影响显示
-    local st_cooldown = ""
-    local ls = tonumber(st.LAST_SWITCH) or 0
-    if ls > 0 then
-        local cd = 600 - (os.time() - ls)
-        if cd > 0 then
-            st_cooldown = string.format("切换冷却中：约 %d 分钟后才重新开始累计失败（时间以设备时钟为准）",
-                math.floor(cd / 60) + 1)
-        end
-    end
-
-    -- 段数不足或名字不齐时，循环本轮不跑脚本，state 是上次记录，须标陈旧
-    local st_stale = (enabled == "1") and (not can_enable or not hardcoded_ok)
-    local enabled_disp = (enabled == "1") and "启用" or "停用"
+    local S = wf_snapshot()
+    S.status_url = disp.build_url("admin", "services", "wififailover_status")
 
     local ok, msg
     local rc = trim(read_file(WF_RC) or "")
     local rm = trim(read_file(WF_RESULT) or "")
     if rc ~= "" or rm ~= "" then ok, msg = (rc == "0"), rm end
+    S.result_ok  = ok
+    S.result_msg = msg
 
-    tpl.render("n2nedge/wififailover", {
-        ifaces       = ifaces,
-        n_ifaces     = #ifaces,
-        can_enable   = (#ifaces >= 2),
-        hardcoded_ok = (has0 and has1),
-        enabled      = wf_get("enabled", "0"),
-        interval     = wf_get("interval", "180"),
-        led_off      = wf_get("led_off", "0"),
-        result_ok    = ok,
-        st_exists    = st_exists,
-        st_active    = st_active,
-        st_role      = st_role,
-        st_fail      = tostring(st_fail),
-        st_eta       = st_eta,
-        st_cooldown  = st_cooldown,
-        st_stale     = st_stale,
-        enabled_disp = enabled_disp,
-        result_msg   = msg,
-    })
+    tpl.render("n2nedge/wififailover", S)
 end
