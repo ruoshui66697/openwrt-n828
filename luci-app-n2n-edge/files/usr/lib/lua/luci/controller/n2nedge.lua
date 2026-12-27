@@ -306,6 +306,59 @@ function action_wififailover()
         return
     end
 
+    -- ---- 当前状态（只读 /tmp/wifi_failover.state；估算版，不做精确倒计时）----
+    -- 状态文件四行 shell 赋值：ACTIVE_IFACE / ACTIVE_NET / LAST_SWITCH / FAIL_COUNT
+    -- 页面不在本处探网，FAIL_COUNT>0 只表示"上次检测不通"的间接信号。
+    local st, st_exists = {}, false
+    local sf = io.open("/tmp/wifi_failover.state", "r")
+    if sf then
+        for line in sf:lines() do
+            local k, v = line:match('^([%w_]+)%s*=%s*"?([^"]*)"?%s*$')
+            if k and v then st[k] = v; st_exists = true end
+        end
+        sf:close()
+    end
+
+    local iv = tonumber(interval) or 180
+    if iv < 30 then iv = 30 end
+    if iv > 3600 then iv = 3600 end
+
+    local st_active = st.ACTIVE_IFACE
+    local st_role = ""
+    if st_active == "wifinet0" then st_role = "（主）"
+    elseif st_active == "wifinet1" then st_role = "（备）"
+    elseif st_active and st_active ~= "" then st_role = "（非固定段名）" end
+    if not st_active or st_active == "" then st_active = "wifinet0（脚本默认值）" end
+
+    local st_fail = tonumber(st.FAIL_COUNT) or 0
+    if st_fail < 0 then st_fail = 0 end
+    if st_fail > 3 then st_fail = 3 end
+
+    local st_eta
+    if st_fail <= 0 then
+        st_eta = "上次检测通过，计数已清零，不计切换倒计时"
+    else
+        local left = 3 - st_fail
+        if left < 1 then left = 1 end
+        st_eta = string.format("还差 %d 次不通才触发切换，约 %d~%d 分钟（每 %d 秒一轮）",
+            left, math.floor((left - 1) * iv / 60), math.floor(left * iv / 60), iv)
+    end
+
+    -- 冷却期用墙钟算：设备无电池、首次联网 NTP 前跳时该行会显示"已过"，仅影响显示
+    local st_cooldown = ""
+    local ls = tonumber(st.LAST_SWITCH) or 0
+    if ls > 0 then
+        local cd = 600 - (os.time() - ls)
+        if cd > 0 then
+            st_cooldown = string.format("切换冷却中：约 %d 分钟后才重新开始累计失败（时间以设备时钟为准）",
+                math.floor(cd / 60) + 1)
+        end
+    end
+
+    -- 段数不足或名字不齐时，循环本轮不跑脚本，state 是上次记录，须标陈旧
+    local st_stale = (enabled == "1") and (not can_enable or not hardcoded_ok)
+    local enabled_disp = (enabled == "1") and "启用" or "停用"
+
     local ok, msg
     local rc = trim(read_file(WF_RC) or "")
     local rm = trim(read_file(WF_RESULT) or "")
@@ -320,6 +373,14 @@ function action_wififailover()
         interval     = wf_get("interval", "180"),
         led_off      = wf_get("led_off", "0"),
         result_ok    = ok,
+        st_exists    = st_exists,
+        st_active    = st_active,
+        st_role      = st_role,
+        st_fail      = tostring(st_fail),
+        st_eta       = st_eta,
+        st_cooldown  = st_cooldown,
+        st_stale     = st_stale,
+        enabled_disp = enabled_disp,
         result_msg   = msg,
     })
 end
