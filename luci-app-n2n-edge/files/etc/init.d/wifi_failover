@@ -5,6 +5,8 @@
 # 关键：/root/wifi_failover.sh 保持一字不动，这里只决定"多久喊它一次"。
 #   - 原脚本单次执行、结尾即退出，检测周期从来不在脚本里，而在调用者。
 #   - enabled=1 时起一个循环实例：每 interval 秒调用一次原脚本。
+#   - 每轮调用前先校验 wifinet0 / wifinet1 两个 wifi-iface 段都还在，
+#     缺一个就跳过本轮（不停服务、不刷日志），避免启用后删段造成空转切错。
 #   - led_off=1 时起一个一次性计时实例：开机 1800 秒后关灯。
 #   - 两个实例互不干扰，由 procd 分别托管。
 #
@@ -25,7 +27,7 @@ wf_get() {
 }
 
 start_service() {
-    local enabled interval led_off
+    local enabled interval led_off guard cmd
 
     enabled=$(wf_get wifi_failover.main.enabled 0)
     interval=$(wf_get wifi_failover.main.interval 180)
@@ -39,8 +41,11 @@ start_service() {
     [ "$interval" -le 3600 ] || interval=3600
 
     if [ "$enabled" = "1" ] && [ -x "$SCRIPT" ]; then
+        # guard 用单引号包住，$(...) 留给循环运行时求值，避免 start_service 时被提前展开
+        guard='[ "$(uci -q get wireless.wifinet0 2>/dev/null)" = "wifi-iface" ] && [ "$(uci -q get wireless.wifinet1 2>/dev/null)" = "wifi-iface" ]'
+        cmd='while true; do if '"$guard"'; then '"$SCRIPT"' >/dev/null 2>&1; fi; sleep '"$interval"'; done'
         procd_open_instance wifi_failover_loop
-        procd_set_param command /bin/sh -c "while true; do $SCRIPT >/dev/null 2>&1; sleep $interval; done"
+        procd_set_param command /bin/sh -c "$cmd"
         procd_set_param respawn 3600 5 5
         procd_close_instance
     fi
