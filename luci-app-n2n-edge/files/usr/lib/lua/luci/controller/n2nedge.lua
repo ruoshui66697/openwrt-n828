@@ -14,9 +14,17 @@ local RC     = "/tmp/n2n-edge.rc"
 local APPLY  = "/usr/libexec/n2n-edge-apply"
 local IFNAME = "n2n0"
 
+-- 双 STA 切换页面（与 N2N 同在「服务」菜单下）
+local WF_FORM   = "/tmp/wifi-failover.form"
+local WF_RESULT = "/tmp/wifi-failover.result"
+local WF_RC     = "/tmp/wifi-failover.rc"
+local WF_APPLY  = "/usr/libexec/wifi-failover-apply"
+
 function index()
     -- 上级菜单从「网络」改回「服务」；菜单文字保持 N2N 客户端
     entry({"admin", "services", "n2nedge"}, call("action_edit"), _("N2N 客户端"), 90)
+    -- 双 STA 切换：服务菜单下同级独立项，与 N2N 并排
+    entry({"admin", "services", "wififailover"}, call("action_wififailover"), _("双STA切换"), 91)
 end
 
 local function trim(s)
@@ -227,5 +235,91 @@ function action_edit()
         vals       = st.vals,
         result_ok  = ok,
         result_msg = msg,
+    })
+end
+
+-- ==================================================================
+-- 双 STA 切换页面
+--   * 只读遍历 /etc/config/wireless 的 wifi-iface 段名，绝不写 wireless
+--   * 0 / 1 个段时启用框置灰；2 个及以上才允许启用
+--   * 段名与脚本内固定值 wifinet0 / wifinet1 不一致时给黄字提醒
+--   * 保存：写 3 行表单交给 wifi-failover-apply，再回显结果
+-- ==================================================================
+function action_wififailover()
+    local http = require "luci.http"
+    local tpl  = require "luci.template"
+    local disp = require "luci.dispatcher"
+    local uci  = require "luci.model.uci"
+
+    local cur = uci.cursor()
+
+    local ifaces = {}
+    cur:foreach("wireless", "wifi-iface", function(s)
+        ifaces[#ifaces + 1] = s[".name"]
+    end)
+    local has0, has1 = false, false
+    for _, v in ipairs(ifaces) do
+        if v == "wifinet0" then has0 = true end
+        if v == "wifinet1" then has1 = true end
+    end
+
+    local function wf_get(k, d)
+        local v = cur:get("wifi_failover", "main", k)
+        if v == nil or v == "" then return d end
+        return tostring(v)
+    end
+
+    if http.formvalue("save") then
+        local en = (http.formvalue("enabled") == "1") and "1" or "0"
+        local iv = one_line(http.formvalue("interval"))
+        local lo = (http.formvalue("led_off") == "1") and "1" or "0"
+        if iv == "" then iv = "180" end
+
+        local f = io.open(WF_FORM, "w")
+        if f then
+            f:write(en, "\n", iv, "\n", lo, "\n")
+            f:close()
+            os.remove(WF_RESULT)
+            os.remove(WF_RC)
+            os.execute(WF_APPLY .. " > " .. WF_RESULT .. ".tmp 2>&1")
+            local stdout = trim(read_file(WF_RESULT .. ".tmp") or "")
+            if not read_file(WF_RC) then
+                local r = io.open(WF_RC, "w")
+                if r then r:write("1\n"); r:close() end
+            end
+            if not read_file(WF_RESULT) then
+                local out = io.open(WF_RESULT, "w")
+                if out then
+                    out:write(stdout ~= "" and (stdout .. "\n")
+                                          or "保存失败：apply 未返回原因。\n")
+                    out:close()
+                end
+            end
+            os.remove(WF_RESULT .. ".tmp")
+        else
+            local out = io.open(WF_RESULT, "w")
+            if out then out:write("保存失败：无法写入临时表单文件。\n"); out:close() end
+            local r = io.open(WF_RC, "w")
+            if r then r:write("1\n"); r:close() end
+        end
+        http.redirect(disp.build_url("admin", "services", "wififailover"))
+        return
+    end
+
+    local ok, msg
+    local rc = trim(read_file(WF_RC) or "")
+    local rm = trim(read_file(WF_RESULT) or "")
+    if rc ~= "" or rm ~= "" then ok, msg = (rc == "0"), rm end
+
+    tpl.render("n2nedge/wififailover", {
+        ifaces       = ifaces,
+        n_ifaces     = #ifaces,
+        can_enable   = (#ifaces >= 2),
+        hardcoded_ok = (has0 and has1),
+        enabled      = wf_get("enabled", "0"),
+        interval     = wf_get("interval", "180"),
+        led_off      = wf_get("led_off", "0"),
+        result_ok    = ok,
+        result_msg   = msg,
     })
 end
