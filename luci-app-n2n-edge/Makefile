@@ -24,6 +24,7 @@ endef
 define Package/luci-app-n2n-edge/conffiles
 /etc/n2n/failover.conf
 /etc/crontabs/root
+/etc/config/wifi_failover
 endef
 
 define Build/Prepare
@@ -43,9 +44,15 @@ define Package/luci-app-n2n-edge/install
 	$(INSTALL_DIR) $(1)/usr/libexec
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/usr/lib/lua/luci/controller/n2nedge.lua $(1)/usr/lib/lua/luci/controller/
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/usr/lib/lua/luci/view/n2nedge/edit.htm $(1)/usr/lib/lua/luci/view/n2nedge/
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/usr/lib/lua/luci/view/n2nedge/wififailover.htm $(1)/usr/lib/lua/luci/view/n2nedge/
 	$(INSTALL_BIN)  $(PKG_BUILD_DIR)/usr/libexec/n2n-edge-apply $(1)/usr/libexec/
+	$(INSTALL_BIN)  $(PKG_BUILD_DIR)/usr/libexec/wifi-failover-apply $(1)/usr/libexec/
 	$(INSTALL_DIR) $(1)/etc/n2n
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/etc/n2n/failover.conf $(1)/etc/n2n/
+	$(INSTALL_DIR) $(1)/etc/config
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/etc/config/wifi_failover $(1)/etc/config/
+	$(INSTALL_DIR) $(1)/etc/init.d
+	$(INSTALL_BIN)  $(PKG_BUILD_DIR)/etc/init.d/wifi_failover $(1)/etc/init.d/
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN)  $(PKG_BUILD_DIR)/usr/bin/n2n-sn-watch.sh $(1)/usr/bin/
 	$(INSTALL_DIR) $(1)/usr/share/n2n
