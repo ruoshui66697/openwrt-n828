@@ -1,0 +1,74 @@
+<%+header%>
+<style type="text/css">
+.wf-box  { margin: 12px 0; padding: 10px 14px; border: 1px solid #ddd; border-radius: 4px; background: #fafafa; }
+.wf-tip  { color: #888; font-size: 12px; margin: 4px 0 10px 0; }
+.wf-warn { color: #b00; }
+.wf-ok   { color: #080; }
+.wf-list { margin: 6px 0 6px 18px; }
+.wf-row  { margin: 12px 0; }
+.wf-label { display: inline-block; min-width: 180px; vertical-align: top; font-weight: bold; }
+.wf-hr   { border: 0; border-top: 1px solid #ddd; margin: 18px 0; }
+</style>
+
+<h2 name="content">双STA切换</h2>
+<div class="cbi-map-descr">
+本页用于双 STA 主备自动故障转移：常驻服务按设定的检测周期调用原有脚本，检测当前 WiFi 链路，不通时在两个无线配置段之间双向切换。<br>
+主备段名、对应网络接口、射频、探测目标与防误判参数均沿用原脚本内的固定值，本页不修改脚本、不修改无线配置。
+</div>
+
+<div class="wf-box">
+<div><strong>当前可用的 WiFi 配置段</strong>（只读，读取自 /etc/config/wireless）</div>
+<% if n_ifaces == 0 then %>
+<div class="wf-tip wf-warn">未检测到任何 wifi-iface 段。请先到「网络 → 无线」配置两个 STA 后再回来启用，启用框已禁用。</div>
+<% elseif n_ifaces == 1 then %>
+<div class="wf-tip wf-warn">仅检测到 1 个 wifi-iface 段，不足两个，无法做双向主备切换，启用框已禁用。请先到「网络 → 无线」补齐第二个 STA。</div>
+<% else %>
+<div class="wf-tip wf-ok">检测到 <%=n_ifaces%> 个 wifi-iface 段，可以启用双 STA 切换。</div>
+<% end %>
+<% if n_ifaces > 0 then %>
+<ul class="wf-list">
+<% for _, v in ipairs(ifaces) do %>
+<li><code><%=v%></code></li>
+<% end %>
+</ul>
+<% end %>
+<% if n_ifaces >= 2 and not hardcoded_ok then %>
+<div class="wf-tip wf-warn">注意：原脚本固定按 wifinet0 / wifinet1 工作，当前段名与之不完全一致，启用前请核对，否则切换会指向不存在的段。</div>
+<% elseif n_ifaces >= 2 then %>
+<div class="wf-tip">段名与原脚本固定的 wifinet0 / wifinet1 一致，可直接启用。</div>
+<% end %>
+</div>
+
+<form method="post" action="">
+<div class="wf-box">
+<div class="wf-row">
+<label class="wf-label"><input type="checkbox" name="enabled" value="1" <%=enabled == "1" and "checked=\"checked\"" or ""%> <%=can_enable and "" or "disabled=\"disabled\""%>/> 启用双STA切换</label>
+</div>
+<div class="wf-tip">勾选后由常驻服务循环调用原脚本；不勾选则服务只保留 LED 计时，不做任何切换。<br>可用段名不足两个时此项不可勾选。</div>
+
+<div class="wf-row">
+<span class="wf-label">检测周期（秒）</span>
+<input type="text" name="interval" value="<%=interval%>" size="8" maxlength="5" />
+</div>
+<div class="wf-tip">服务每隔多少秒调用一次原脚本，默认 180，建议 120~600。过小只会增加无谓负载（脚本单次探测本身可能耗数秒，切换后另有 600 秒冷却期）。保存并应用后重启服务生效。</div>
+</div>
+
+<hr class="wf-hr" />
+
+<div class="wf-box">
+<div class="wf-row">
+<label class="wf-label"><input type="checkbox" name="led_off" value="1" <%=led_off == "1" and "checked=\"checked\"" or ""%>/> 开机 30 分钟后关闭信号 LED</label>
+</div>
+<div class="wf-tip">勾选后由本服务在开机 1800 秒时关闭三个蓝色信号指示灯并停止 rssileds，等价于原先计划任务里那条；不勾选则保持指示灯按信号强度工作。</div>
+</div>
+
+<div class="wf-row">
+<input type="submit" name="save" value="保存并应用" class="cbi-button cbi-button-apply" />
+</div>
+</form>
+
+<% if result_msg and result_msg ~= "" then %>
+<div class="wf-box <%=result_ok and "wf-ok" or "wf-warn"%>"><%=result_msg%></div>
+<% end %>
+
+<%+footer%>
