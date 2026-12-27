@@ -18,45 +18,26 @@
 
 <div class="wf-box">
 <div><strong>当前可用的 WiFi 配置段</strong>（只读，读取自 /etc/config/wireless）</div>
-<% if n_ifaces == 0 then %>
-<div class="wf-tip wf-warn">未检测到任何 wifi-iface 段。请先到「网络 → 无线」配置两个 STA 后再回来启用，启用框已禁用。</div>
-<% elseif n_ifaces == 1 then %>
-<div class="wf-tip wf-warn">仅检测到 1 个 wifi-iface 段，不足两个，无法做双向主备切换，启用框已禁用。请先到「网络 → 无线」补齐第二个 STA。</div>
-<% else %>
-<div class="wf-tip wf-ok">检测到 <%=n_ifaces%> 个 wifi-iface 段，可以启用双 STA 切换。</div>
-<% end %>
-<% if n_ifaces > 0 then %>
-<ul class="wf-list">
+<div id="wf-summary" class="<%=wf_summary_cls%>"><%=wf_summary%></div>
+<ul class="wf-list" id="wf-list" <%=n_ifaces > 0 and "" or "style=\"display:none\""%>>
 <% for _, v in ipairs(ifaces) do %>
 <li><code><%=v%></code></li>
 <% end %>
 </ul>
-<% end %>
-<% if n_ifaces >= 2 and not hardcoded_ok then %>
-<div class="wf-tip wf-warn">当前段名与原脚本固定的 wifinet0 / wifinet1 不一致。启用本功能时（以及服务运行时每轮检查）会自动把这两个段名规范为 wifinet0 / wifinet1：按上方列表顺序，第 1 个 → wifinet0（主），第 2 个 → wifinet1（备）；只改段名，段内其它配置不变。</div>
-<% elseif n_ifaces >= 2 then %>
-<div class="wf-tip">段名与原脚本固定的 wifinet0 / wifinet1 一致，可直接启用，不会改动无线配置。</div>
-<% end %>
-<% if n_ifaces > 2 then %>
-<div class="wf-tip">检测到超过 2 个段：只按前两个规范化并使用，其余段不会被改动；为符合单射频只启用一个 STA 的前提，其余段请到「网络 → 无线」禁用。</div>
-<% end %>
+<div id="wf-namehint" class="wf-tip <%=hardcoded_ok and "" or "wf-warn"%>" <%=wf_namehint == "" and "style=\"display:none\"" or ""%>><%=wf_namehint%></div>
+<div id="wf-over2" class="wf-tip" <%=n_ifaces > 2 and "" or "style=\"display:none\""%>>检测到超过 2 个段：只按前两个规范化并使用，其余段不会被改动；为符合单射频只启用一个 STA 的前提，其余段请到「网络 → 无线」禁用。</div>
 </div>
 
 <div class="wf-box">
 <div><strong>当前状态</strong>（只读，来自 /tmp/wifi_failover.state）</div>
-<% if st_stale then %>
-<div class="wf-tip wf-warn">服务本轮暂停：可用段不足两个，或段名待自动规范（服务每轮会自动把前两个改回 wifinet0 / wifinet1）。以下为上次检测记录，不代表当前实时状态。</div>
-<% end %>
-<% if not st_exists then %>
-<div class="wf-tip">尚无检测记录（状态文件未生成），启用后每 <%=interval%> 秒产生一次。</div>
-<% else %>
-<div class="wf-tip">当前 WiFi 节点：<%=st_active%><%=st_role%>　|　双STA切换：<%=enabled_disp%></div>
-<div class="wf-tip">上次检测不通累计（失败计数）：<%=st_fail%> / 3　|　<%=st_eta%></div>
-<% if st_cooldown ~= "" then %>
-<div class="wf-tip"><%=st_cooldown%></div>
-<% end %>
-<% end %>
-<div class="wf-tip">页面打开时的快照，刷新页面更新；状态由原脚本每轮写入，本页不探测网络。时间相关显示以设备时钟为准。</div>
+<div id="wf-stale" class="wf-tip wf-warn" <%=st_stale and "" or "style=\"display:none\""%>><%=wf_stale_msg%></div>
+<div id="wf-noexist" class="wf-tip" <%=st_exists and "style=\"display:none\"" or ""%>>尚无检测记录（状态文件未生成），启用后每 <%=interval%> 秒产生一次。</div>
+<div id="wf-rows" <%=st_exists and "" or "style=\"display:none\""%>>
+<div class="wf-tip">当前 WiFi 节点：<span id="wf-active"><%=st_active%><%=st_role%></span>　|　双STA切换：<span id="wf-run" class="<%=run_cls%>"><%=run_label%></span></div>
+<div class="wf-tip">上次检测不通累计（失败计数）：<span id="wf-fail"><%=st_fail%></span> / 3　|　<span id="wf-eta"><%=st_eta%></span></div>
+<div id="wf-cooldown" class="wf-tip" <%=st_cooldown ~= "" and "" or "style=\"display:none\""%>><%=st_cooldown%></div>
+</div>
+<div id="wf-note" class="wf-tip">状态按检测节拍自动刷新（约 <%=next_in%> 秒后更新）；时间相关显示以设备时钟为准。</div>
 </div>
 
 <form method="post" action="">
@@ -90,5 +71,74 @@
 <% if result_msg and result_msg ~= "" then %>
 <div class="wf-box <%=result_ok and "wf-ok" or "wf-warn"%>"><%=result_msg%></div>
 <% end %>
+
+<script type="text/javascript">
+(function () {
+    var url = '<%=status_url%>';
+    var timer = null;
+
+    function txt(id, s) { var e = document.getElementById(id); if (e) e.textContent = s; }
+    function show(id, b) { var e = document.getElementById(id); if (e) e.style.display = b ? '' : 'none'; }
+    function cls(id, c) { var e = document.getElementById(id); if (e) e.className = c; }
+
+    function apply(d) {
+        cls('wf-summary', d.wf_summary_cls);
+        txt('wf-summary', d.wf_summary);
+        var ul = document.getElementById('wf-list');
+        if (ul) {
+            while (ul.firstChild) ul.removeChild(ul.firstChild);
+            for (var i = 0; i < d.ifaces.length; i++) {
+                var li = document.createElement('li');
+                var c = document.createElement('code');
+                c.textContent = d.ifaces[i];
+                li.appendChild(c);
+                ul.appendChild(li);
+            }
+            show('wf-list', d.ifaces.length > 0);
+        }
+        show('wf-namehint', d.wf_namehint !== '');
+        txt('wf-namehint', d.wf_namehint);
+        cls('wf-namehint', d.hardcoded_ok ? 'wf-tip' : 'wf-tip wf-warn');
+        show('wf-over2', d.n_ifaces > 2);
+
+        txt('wf-run', d.run_label);
+        cls('wf-run', d.run_cls);
+        show('wf-stale', d.st_stale);
+        txt('wf-stale', d.wf_stale_msg);
+        show('wf-noexist', !d.st_exists);
+        show('wf-rows', d.st_exists);
+        txt('wf-active', d.st_active + d.st_role);
+        txt('wf-fail', d.st_fail);
+        txt('wf-eta', d.st_eta);
+        show('wf-cooldown', d.st_cooldown !== '');
+        txt('wf-cooldown', d.st_cooldown);
+
+        var cb = document.getElementsByName('enabled')[0];
+        if (cb) cb.disabled = !d.can_enable;
+    }
+
+    function sched(sec) {
+        if (timer) clearTimeout(timer);
+        if (!sec || sec < 2) sec = 180;
+        if (sec > 3610) sec = 180;
+        txt('wf-note', '状态按检测节拍自动刷新（约 ' + sec + ' 秒后更新）；时间相关显示以设备时钟为准。');
+        timer = setTimeout(pull, sec * 1000);
+    }
+
+    function pull() {
+        if (document.hidden) { sched(15); return; }
+        fetch(url, { credentials: 'same-origin', cache: 'no-store' })
+            .then(function (r) { return r.json(); })
+            .then(function (d) { apply(d); sched(d.next_in); })
+            .catch(function () { sched(180); });
+    }
+
+    document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) { if (timer) clearTimeout(timer); pull(); }
+    });
+
+    sched(<%=next_in%>);
+})();
+</script>
 
 <%+footer%>
