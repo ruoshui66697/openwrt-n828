@@ -1,0 +1,53 @@
+#!/bin/sh /etc/rc.common
+#
+# 双 STA 切换 + 信号 LED 定时关闭（procd 常驻，替代计划任务）
+#
+# 关键：/root/wifi_failover.sh 保持一字不动，这里只决定"多久喊它一次"。
+#   - 原脚本单次执行、结尾即退出，检测周期从来不在脚本里，而在调用者。
+#   - enabled=1 时起一个循环实例：每 interval 秒调用一次原脚本。
+#   - led_off=1 时起一个一次性计时实例：开机 1800 秒后关灯。
+#   - 两个实例互不干扰，由 procd 分别托管。
+#
+
+USE_PROCD=1
+START=95
+STOP=10
+
+SCRIPT=/root/wifi_failover.sh
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+wf_get() {
+    local v
+    v=$(uci -q get "$1" 2>/dev/null)
+    [ -n "$v" ] || v="$2"
+    printf '%s' "$v"
+}
+
+start_service() {
+    local enabled interval led_off
+
+    enabled=$(wf_get wifi_failover.main.enabled 0)
+    interval=$(wf_get wifi_failover.main.interval 180)
+    led_off=$(wf_get wifi_failover.main.led_off 0)
+
+    # 周期只接受纯数字并夹在 30~3600，防止配置写坏把单核 CPU 打满
+    case "$interval" in
+        ''|*[!0-9]*) interval=180 ;;
+    esac
+    [ "$interval" -ge 30 ]   || interval=30
+    [ "$interval" -le 3600 ] || interval=3600
+
+    if [ "$enabled" = "1" ] && [ -x "$SCRIPT" ]; then
+        procd_open_instance wifi_failover_loop
+        procd_set_param command /bin/sh -c "while true; do $SCRIPT >/dev/null 2>&1; sleep $interval; done"
+        procd_set_param respawn 3600 5 5
+        procd_close_instance
+    fi
+
+    if [ "$led_off" = "1" ]; then
+        procd_open_instance wifi_failover_led
+        procd_set_param command /bin/sh -c 'sleep 1800; killall rssileds 2>/dev/null; for L in n828:blue:signal1 n828:blue:signal2 n828:blue:signal3; do echo none > /sys/class/leds/$L/trigger; echo 0 > /sys/class/leds/$L/brightness; done; touch /tmp/n2n-led-off; sleep 86400'
+        procd_close_instance
+    fi
+}
